@@ -581,7 +581,7 @@ This allows you to adapt the UI — for example, force a confirmation dialog for
 
 ### Post-Update Detection
 
-After an update is installed (via `installAndRestart()` or `installAndQuit()`), the updater persists a marker file. On the next launch, you can detect that the app was just updated:
+After an update is installed (via `installAndRestart()` or `installAndQuit()`) from the file `downloadUpdate()` delivered, the updater persists a marker file. An installer the app got some other way has no known version, so it leaves no marker. On the next launch, you can detect that the app was just updated:
 
 The marker is validated against the running app: if the app still reports the version that was current when the marker was written, the update has not taken effect — the install failed, or it is still running and the user reopened the old app — and no update event is reported. The marker itself is kept, so an install still in flight is reported correctly once it completes; only `consumeUpdateEvent()` clears it, and only when it actually returns an event.
 
@@ -643,7 +643,7 @@ The marker file is stored in the platform-specific app data directory (resolved 
 
 ### Failed Installs
 
-A deb or rpm update is installed by a detached script after the app exits: it runs `pkexec dpkg -i` (or `pkexec rpm -U`) and then relaunches the app whether or not the install succeeded, so the user is never left without it. When the installer exits non-zero, the script records the attempted version, the running version and the exit status, and the relaunched app (still the old version) can report it:
+A deb or rpm update is installed by a detached script after the app exits: it runs `pkexec dpkg -i` (or `pkexec rpm -U`) and then relaunches the app whether or not the install succeeded, so the user is never left without it. When the installer exits non-zero, the script records the attempted version (when the file is the one `downloadUpdate()` delivered; otherwise `version` is `null`), the running version and the exit status, and the relaunched app (still the old version) can report it:
 
 ```kotlin
 updater.consumeInstallFailure()?.let { failure ->

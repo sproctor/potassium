@@ -42,7 +42,19 @@ public class PotassiumUpdater(
     public val channel: String
         get() = resolveChannel()
 
-    private var pendingUpdateVersion: String? = null
+    /** A finished download and the version it holds. */
+    private class Download(
+        val file: File,
+        val version: String,
+    )
+
+    /**
+     * The last finished download. Only an install of that very file is known to reach its
+     * version: a download that failed or was started afresh clears it, and a file the caller got
+     * some other way has no known version.
+     */
+    @Volatile
+    private var lastDownload: Download? = null
 
     private val httpClient: HttpClient =
         config.httpClient
@@ -113,7 +125,7 @@ public class PotassiumUpdater(
      */
     public fun downloadUpdate(info: UpdateInfo): Flow<DownloadProgress> =
         flow {
-            pendingUpdateVersion = info.version
+            lastDownload = null
             val targetFile = info.currentFile
             val artifactName = requireSingleFileName(targetFile.fileName)
             // A fresh, owner-only (0700 on POSIX) staging directory: a predictable path in the
@@ -137,7 +149,11 @@ public class PotassiumUpdater(
                         cache = updateCache(),
                     )
                 engine.execute(info, targetFile, tempFile, finalFile) { progress ->
-                    if (progress.file != null) delivered = true
+                    progress.file?.let { file ->
+                        // Before the emission: a collector may install from it and never resume us.
+                        lastDownload = Download(file, info.version)
+                        delivered = true
+                    }
                     emit(progress)
                 }
             } catch (e: UpdateException) {
@@ -155,25 +171,27 @@ public class PotassiumUpdater(
         }.flowOn(Dispatchers.IO)
 
     public fun installAndRestart(installerFile: File) {
-        writeUpdateMarker()
+        val version = versionOf(installerFile)
+        writeUpdateMarker(version)
         val platform = PlatformInfo.currentPlatform()
         PlatformInstaller.install(
             installerFile,
             platform,
             restart = true,
-            version = pendingUpdateVersion,
+            version = version,
             runningVersion = config.currentVersion,
         )
     }
 
     public fun installAndQuit(installerFile: File) {
-        writeUpdateMarker()
+        val version = versionOf(installerFile)
+        writeUpdateMarker(version)
         val platform = PlatformInfo.currentPlatform()
         PlatformInstaller.install(
             installerFile,
             platform,
             restart = false,
-            version = pendingUpdateVersion,
+            version = version,
             runningVersion = config.currentVersion,
         )
     }
@@ -252,8 +270,12 @@ public class PotassiumUpdater(
         return UpdateEvent(previousVersion, newVersion, level)
     }
 
-    private fun writeUpdateMarker() {
-        val targetVersion = pendingUpdateVersion ?: return
+    /** The version [installerFile] holds, when it is the last file [downloadUpdate] finished. */
+    internal fun versionOf(installerFile: File): String? =
+        lastDownload?.takeIf { it.file.absoluteFile == installerFile.absoluteFile }?.version
+
+    private fun writeUpdateMarker(targetVersion: String?) {
+        targetVersion ?: return
         try {
             UpdateMarker.write(config.currentVersion, targetVersion)
         } catch (
