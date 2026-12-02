@@ -25,6 +25,7 @@ import com.seanproctor.potassium.internal.NoCertificateSigner
 import com.seanproctor.potassium.internal.PathingJarClasspath
 import com.seanproctor.potassium.internal.PlistKeys
 import com.seanproctor.potassium.internal.SKIKO_LIBRARY_PATH
+import com.seanproctor.potassium.internal.SkikoEntryAction
 import com.seanproctor.potassium.internal.applyMacBundleName
 import com.seanproctor.potassium.internal.cliArg
 import com.seanproctor.potassium.internal.files.FileCopyingProcessor
@@ -38,11 +39,12 @@ import com.seanproctor.potassium.internal.files.isJarFile
 import com.seanproctor.potassium.internal.files.mangledName
 import com.seanproctor.potassium.internal.files.normalizedPath
 import com.seanproctor.potassium.internal.files.transformJar
+import com.seanproctor.potassium.internal.isSkikoRuntimeJarFor
 import com.seanproctor.potassium.internal.javaOption
 import com.seanproctor.potassium.internal.macAppBundleDir
+import com.seanproctor.potassium.internal.skikoEntryAction
 import com.seanproctor.potassium.internal.utils.OS
 import com.seanproctor.potassium.internal.utils.clearDirs
-import com.seanproctor.potassium.internal.utils.currentArch
 import com.seanproctor.potassium.internal.utils.currentOS
 import com.seanproctor.potassium.internal.utils.currentTarget
 import com.seanproctor.potassium.internal.utils.delete
@@ -950,37 +952,28 @@ private class FilesMapping : Serializable {
     }
 }
 
-private fun isSkikoForCurrentOS(lib: File): Boolean =
-    lib.name.contains("skiko-awt-runtime-${currentOS.id}-${currentArch.id}") &&
-        lib.name.endsWith(".jar")
+private fun isSkikoForCurrentOS(lib: File): Boolean = isSkikoRuntimeJarFor(lib.name, currentTarget)
 
 private fun unpackSkikoForCurrentOS(
     sourceJar: File,
     skikoDir: File,
     fileOperations: FileSystemOperations,
 ): List<File> {
-    val entriesToUnpack =
-        when (currentOS) {
-            OS.MacOS -> setOf("libskiko-macos-${currentArch.id}.dylib")
-            OS.Windows -> setOf("skiko-windows-${currentArch.id}.dll", "icudtl.dat")
-            OS.Linux -> setOf("libskiko-linux-${currentArch.id}.so")
-        }
-
     // output files: unpacked libs, corresponding .sha256 files, and target jar
-    val outputFiles = ArrayList<File>(entriesToUnpack.size * 2 + 1)
+    val outputFiles = ArrayList<File>()
     val targetJar = skikoDir.resolve(sourceJar.name)
     outputFiles.add(targetJar)
 
     fileOperations.clearDirs(skikoDir)
     transformJar(sourceJar, targetJar) { entry, zin, zout ->
-        // check both entry or entry.sha256, using filename part to handle subdirectory paths
-        val entryFileName = entry.name.substringAfterLast("/").removeSuffix(".sha256")
-        if (entryFileName in entriesToUnpack) {
-            val unpackedFile = skikoDir.resolve(entry.name.substringAfterLast("/"))
-            zin.copyTo(unpackedFile)
-            outputFiles.add(unpackedFile)
-        } else {
-            copyZipEntry(entry, zin, zout)
+        when (skikoEntryAction(entry.name, currentTarget)) {
+            SkikoEntryAction.UNPACK -> {
+                val unpackedFile = skikoDir.resolve(entry.name.substringAfterLast("/"))
+                zin.copyTo(unpackedFile)
+                outputFiles.add(unpackedFile)
+            }
+            SkikoEntryAction.DROP -> Unit
+            SkikoEntryAction.KEEP -> copyZipEntry(entry, zin, zout)
         }
     }
     return outputFiles

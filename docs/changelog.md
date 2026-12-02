@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- **Apps built with Compose 1.13 start again** — Skiko 0.156 (Compose 1.13) replaced the per-platform `skiko-awt-runtime-<os>-<arch>` jar with one `skiko-awt-runtime-all` jar. Potassium only unpacked the per-platform jar, so the Skiko native was left inside the jar while the launcher still pointed `skiko.library.path` at the app directory, and the packaged app failed at startup with `LibraryLoadException: Failed to load library …/libskiko-linux-x64.so`. The `-all` jar is now unpacked too, and other platforms' Skiko natives are dropped from it.
+
 ## v0.7.1
 
 **Released: 2026-10-02**
