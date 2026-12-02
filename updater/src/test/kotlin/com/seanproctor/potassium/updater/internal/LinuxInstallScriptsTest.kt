@@ -32,6 +32,8 @@ class LinuxInstallScriptsTest {
         logFile: String = "/home/user/.local/share/app/potassium-install.log",
         failureFile: String = "/home/user/.local/share/app/potassium-install-failure",
         packageDir: String? = "/tmp/potassium-update-123",
+        version: String = "1.2.3",
+        runningVersion: String = "1.2.2",
     ) = LinuxInstallScripts.forPackage(
         packageFile = packageFile,
         extension = extension,
@@ -39,8 +41,8 @@ class LinuxInstallScriptsTest {
         workingDir = workingDir,
         pid = pid,
         restart = restart,
-        version = "1.2.3",
-        runningVersion = "1.2.2",
+        version = version,
+        runningVersion = runningVersion,
         logFile = logFile,
         failureFile = failureFile,
         packageDir = packageDir,
@@ -85,6 +87,16 @@ class LinuxInstallScriptsTest {
         val script = appImage(newAppImage = hostile, workingDir = "/home/o'brien")
         assertParses(script)
         assertEquals(hostile, evaluatedAssignment(script, "NEW_FILE"))
+    }
+
+    @Test
+    fun `versions that span lines are recorded as empty`() {
+        // A version from the update metadata must not add lines to the failure record.
+        val script = pkg("deb", version = "1.2.3\nexitCode=0", runningVersion = "1.2.2\r")
+        assertParses(script)
+        assertEquals("", evaluatedAssignment(script, "NEW_VERSION"))
+        assertEquals("", evaluatedAssignment(script, "RUNNING_VERSION"))
+        assertEquals("1.2.3", evaluatedAssignment(pkg("deb"), "NEW_VERSION"))
     }
 
     @Test
@@ -149,7 +161,7 @@ class LinuxInstallScriptsTest {
             )
 
         assertTrue("the app must be relaunched", run.relaunched)
-        assertEquals("version=1.2.3\nrunningVersion=1.2.2\nexitCode=2\n", run.failureFile.readText())
+        assertEquals("version=1.2.3\nrunningVersion=1.2.2\nexitCode=2\nlogged=1\n", run.failureFile.readText())
         assertTrue(run.logFile.readText().contains("frontend lock was locked by another process"))
         assertFalse("the package must be removed", run.packageFile.exists())
         assertFalse("the package's directory must be removed", run.packageFile.parentFile.exists())
@@ -191,6 +203,24 @@ class LinuxInstallScriptsTest {
 
         assertTrue("the install must run and the app be relaunched", run.relaunched)
         assertTrue("the installer must have been invoked", run.invoked)
+    }
+
+    @Test
+    fun `package script marks the log as not this install's when it cannot be cleared`() {
+        // A log from an earlier install that cannot be truncated stays as it was; the record must
+        // say so, or that old output would be reported as this failure's.
+        val logFile =
+            File(tmp.root, "state/potassium-install.log").apply {
+                parentFile.mkdirs()
+                writeText("output of an earlier install\n")
+                setWritable(false)
+            }
+        assumeTrue("running as root, which can write a read-only file", !logFile.canWrite())
+
+        val run = runPackageUpdate(pkexec = "exit 1", logFile = logFile)
+
+        assertTrue("the app must be relaunched", run.relaunched)
+        assertEquals("version=1.2.3\nrunningVersion=1.2.2\nexitCode=1\nlogged=0\n", run.failureFile.readText())
     }
 
     private class PackageRun(

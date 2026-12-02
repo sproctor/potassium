@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -114,6 +115,28 @@ class InstallFailureTest {
         val output = updater.consumeInstallFailure()!!.output
         assertFalse("the output must not start with a replacement character", output.startsWith("\uFFFD"))
         assertTrue(output.endsWith("\u00e9\u20ac"))
+    }
+
+    @Test
+    fun `consumeInstallFailure leaves out a log the failed install did not write`() {
+        record("version=2.1.0\nrunningVersion=2.0.0\nexitCode=2\nlogged=0\n")
+        InstallFailureRecord.logFile().writeText("output of an earlier install\n")
+
+        assertEquals(InstallFailure("2.1.0", 2, ""), updater.consumeInstallFailure())
+    }
+
+    @Test
+    fun `consumeInstallFailure still reports a failure whose log cannot be read`() {
+        record("version=2.1.0\nrunningVersion=2.0.0\nexitCode=2\n")
+        val log = InstallFailureRecord.logFile().apply { writeText("unreadable\n") }
+        log.setReadable(false)
+        try {
+            assumeTrue("running as root, which can read an unreadable file", !log.canRead())
+
+            assertEquals(InstallFailure("2.1.0", 2, ""), updater.consumeInstallFailure())
+        } finally {
+            log.setReadable(true)
+        }
     }
 
     @Test

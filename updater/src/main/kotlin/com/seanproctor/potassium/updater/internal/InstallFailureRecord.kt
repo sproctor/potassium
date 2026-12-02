@@ -11,7 +11,7 @@ import java.io.RandomAccessFile
  * Both files live in the platform-specific application data directory resolved by [AppDirs]. The
  * script writes them; this side only reads and clears them. The record holds `key=value` lines:
  * the version the install tried to reach (empty when it was not known), the version that was
- * running when it tried, and the exit status.
+ * running when it tried, the exit status, and whether the log holds this install's output.
  */
 internal object InstallFailureRecord {
     private const val RECORD_FILE_NAME = "potassium-install-failure"
@@ -19,6 +19,9 @@ internal object InstallFailureRecord {
     const val KEY_VERSION = "version"
     const val KEY_RUNNING_VERSION = "runningVersion"
     const val KEY_EXIT_CODE = "exitCode"
+
+    /** `0` when the log could not be written, so whatever it holds is from an earlier install. */
+    const val KEY_LOGGED = "logged"
 
     /** Enough of the installer's output to show its error, which comes last. */
     private const val MAX_OUTPUT_BYTES = 16 * 1024
@@ -54,7 +57,7 @@ internal object InstallFailureRecord {
                 version = props[KEY_VERSION]?.takeIf { it.isNotEmpty() },
                 runningVersion = runningVersion,
                 exitCode = exitCode,
-                output = readOutputTail(),
+                output = if (props[KEY_LOGGED] == "0") "" else readOutputTail(),
             )
         } catch (
             @Suppress("TooGenericExceptionCaught") _: Exception,
@@ -68,7 +71,18 @@ internal object InstallFailureRecord {
         recordFile().delete()
     }
 
-    private fun readOutputTail(): String {
+    /** The end of the log, or empty when there is none or it cannot be read. Never throws. */
+    private fun readOutputTail(): String =
+        try {
+            readOutputTailOrThrow()
+        } catch (
+            @Suppress("TooGenericExceptionCaught") _: Exception,
+        ) {
+            // The failure itself is still worth reporting without the installer's output.
+            ""
+        }
+
+    private fun readOutputTailOrThrow(): String {
         val log = logFile()
         if (!log.isFile) return ""
         RandomAccessFile(log, "r").use { raf ->

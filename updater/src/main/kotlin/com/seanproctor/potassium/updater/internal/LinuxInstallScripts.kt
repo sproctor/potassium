@@ -77,8 +77,8 @@ internal object LinuxInstallScripts {
             |PKG_FILE=${shLiteral(packageFile)}
             |APP_PID=$pid
             |APP_LAUNCHER=${shLiteral(launcher)}
-            |NEW_VERSION=${shLiteral(version)}
-            |RUNNING_VERSION=${shLiteral(runningVersion)}
+            |NEW_VERSION=${shLiteral(singleLine(version))}
+            |RUNNING_VERSION=${shLiteral(singleLine(runningVersion))}
             |LOG_FILE=${shLiteral(logFile)}
             |FAILURE_FILE=${shLiteral(failureFile)}
             |
@@ -90,8 +90,10 @@ internal object LinuxInstallScripts {
             |
             |# Keep the installer's output: this script's own output is discarded, so the log is the
             |# only record of why an install failed. A log that cannot be written must not stop the
-            |# install, so fall back to discarding it.
-            |{ mkdir -p "$(dirname "${D}LOG_FILE")" && : > "${D}LOG_FILE"; } 2>/dev/null || LOG_FILE=/dev/null
+            |# install, so fall back to discarding it, and say so in the record: a log left by an
+            |# earlier install that could not be cleared must not pass for this one's output.
+            |LOGGED=1
+            |{ mkdir -p "$(dirname "${D}LOG_FILE")" && : > "${D}LOG_FILE"; } 2>/dev/null || { LOG_FILE=/dev/null; LOGGED=0; }
             |rm -f "${D}FAILURE_FILE"
             |
             |# Install the package (shows graphical authentication dialog)
@@ -103,8 +105,8 @@ internal object LinuxInstallScripts {
             |# and pkexec exits 126 when the authentication dialog is dismissed. errexit stays off so
             |# the app is relaunched either way; the record tells it why it is still the old version.
             |if [ "${D}STATUS" -ne 0 ]; then
-            |    printf '${InstallFailureRecord.KEY_VERSION}=%s\n${InstallFailureRecord.KEY_RUNNING_VERSION}=%s\n${InstallFailureRecord.KEY_EXIT_CODE}=%s\n' \
-            |        "${D}NEW_VERSION" "${D}RUNNING_VERSION" "${D}STATUS" > "${D}FAILURE_FILE.tmp" &&
+            |    printf '${InstallFailureRecord.KEY_VERSION}=%s\n${InstallFailureRecord.KEY_RUNNING_VERSION}=%s\n${InstallFailureRecord.KEY_EXIT_CODE}=%s\n${InstallFailureRecord.KEY_LOGGED}=%s\n' \
+            |        "${D}NEW_VERSION" "${D}RUNNING_VERSION" "${D}STATUS" "${D}LOGGED" > "${D}FAILURE_FILE.tmp" &&
             |        mv -f "${D}FAILURE_FILE.tmp" "${D}FAILURE_FILE"
             |fi
             |
@@ -117,6 +119,14 @@ internal object LinuxInstallScripts {
             |rmdir "$(dirname "$D{0}")" 2>/dev/null || true
             """.trimMargin()
     }
+
+    /**
+     * [value], or empty when it spans lines: each record value must stay on its own line, or a
+     * version read from the update metadata could add lines to the record. An empty version is
+     * recorded as unknown, and an empty running version makes the record be ignored.
+     */
+    private fun singleLine(value: String): String =
+        value.takeUnless { it.contains('\n') || it.contains('\r') }.orEmpty()
 
     /** Removes the updater's [packageDir] once empty; nothing when the package lives elsewhere. */
     private fun removePackageDir(packageDir: String?): String =

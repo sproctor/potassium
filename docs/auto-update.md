@@ -656,7 +656,7 @@ updater.consumeInstallFailure()?.let { failure ->
 
 Common causes are another package manager holding the dpkg lock (dpkg exits 2 with "dpkg frontend lock was locked by another process"), the user dismissing the authentication dialog (`pkexec` exits 126), and missing dependencies (dpkg exits 1 and leaves the package unconfigured).
 
-`output` is the end (up to 16 KiB) of the installer's combined output. The full output of the last install, successful or not, stays in `potassium-install.log` in the app data directory above until the next install replaces it. A failure is reported only while the app is still the version that attempted the install; once it runs any other version (the update, or a later one, was installed some other way) the record is discarded. `consumeInstallFailure()` never throws.
+`output` is the end (up to 16 KiB) of the installer's combined output, or empty when the log could not be written or read. The full output of the last install, successful or not, stays in `potassium-install.log` in the app data directory above until the next install replaces it. A failure is reported only while the app is still the version that attempted the install; once it runs any other version (the update, or a later one, was installed some other way) the record is discarded. `consumeInstallFailure()` never throws.
 
 Other install types don't record failures yet.
 
