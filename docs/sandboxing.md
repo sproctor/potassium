@@ -1,6 +1,6 @@
 # Sandboxing
 
-Potassium automatically manages a **store build pipeline** for store formats. When your target formats include PKG, AppX, or Flatpak, the plugin splits the build into two parallel pipelines: one for direct-distribution formats (DMG, NSIS, DEB...) and one for store formats that require special handling (sandboxing on macOS/Linux, native library extraction for all).
+Potassium automatically manages a **store build pipeline** for store formats. When your target formats include PKG, AppX, or Flatpak, the plugin splits the build into two parallel pipelines: one for direct-distribution formats (DMG, NSIS, DEB...) and one for store formats that require special handling (sandboxing on macOS/Linux).
 
 ## Store Formats
 
@@ -21,15 +21,17 @@ linux { targetFormats(LinuxTargetFormat.Deb, LinuxTargetFormat.Flatpak) }   // F
 
 Both pipelines run in the same `./gradlew packageDistributionForCurrentOS` invocation. No extra configuration is needed.
 
-## What the Sandboxed Pipeline Does
+## Native Libraries (All Builds)
 
-When at least one store format is configured, Potassium registers additional Gradle tasks that handle the constraints imposed by OS-level sandboxing:
+Every packaged app, direct and store alike, ships its native libraries pre-extracted and loads them from the app image instead of unpacking them from JARs at runtime. Natives unpacked at runtime are not covered by the app's signature, sandboxed apps cannot load them at all, and Skiko loads only from `skiko.library.path` once it is set.
 
 ### 1. Extract Native Libraries from JARs
 
-Sandboxed apps (especially macOS App Sandbox) cannot load unsigned native code extracted to temp directories at runtime. The plugin scans all dependency JARs for `.dylib`, `.jnilib`, `.so`, and `.dll` files and extracts them. On macOS, these are placed in the app's `Contents/Frameworks/` directory (Apple convention); on other platforms they go into the app's `resources/` directory.
+The plugin scans every dependency JAR, whatever it is called, for `.dylib`, `.jnilib`, `.so`, and `.dll` files and extracts those built for the target OS and architecture (detected from the entry's path or its binary header). On macOS they end up in the app's `Contents/Frameworks/` directory (Apple convention); on other platforms in the app's `resources/` directory. On Windows, Skiko's `icudtl.dat` is extracted next to its DLL.
 
-**Task:** `extractNativeLibsForSandboxing`
+If Skiko is on the runtime classpath but no Skiko native for the target is found, the build fails rather than producing an app that cannot start.
+
+**Task:** `extractNativeLibs`
 
 ### 2. Strip Native Libraries from JARs
 
@@ -37,43 +39,47 @@ After extraction, the plugin rewrites JARs without the native library entries to
 
 **Task:** `stripNativeLibsFromJars`
 
-### 3. Prepare Sandboxed App Resources
+### 3. Prepare App Resources
 
-A separate `Sync` task merges the user's `appResources` with the extracted native libraries into a single resources directory for the sandboxed app-image.
+A `Sync` task merges the user's `appResources` with the extracted native libraries into the resources directory of the app-image. (`run` keeps loading natives from the JARs and uses `prepareAppResources`.)
 
-**Task:** `prepareSandboxedAppResources`
+**Task:** `prepareDistributableAppResources`
 
-### 4. Inject Sandboxing JVM Arguments
+### 4. Inject Native Library JVM Arguments
 
-The sandboxed app-image is configured with JVM arguments that redirect native library loading to the pre-extracted location. On macOS, the path points to `Contents/Frameworks/` (`$APPDIR/../Frameworks`); on other platforms it points to `$APPDIR/resources`:
+The app-image is configured with JVM arguments that redirect native library loading to the pre-extracted location. On macOS, the path points to `Contents/Frameworks/` (`$APPDIR/../Frameworks`); on other platforms it points to `$APPDIR/resources`:
 
 **macOS:**
 ```
 -Djava.library.path=$APPDIR/../Frameworks
--Djna.nounpack=true
--Djna.nosys=true
 -Djna.boot.library.path=$APPDIR/../Frameworks
 -Djna.library.path=$APPDIR/../Frameworks
+-Djna.nounpack=true
+-Djna.nosys=true
+-Dskiko.library.path=$APPDIR/../Frameworks
 ```
 
 **Windows / Linux:**
 ```
 -Djava.library.path=$APPDIR/resources
--Djna.nounpack=true
--Djna.nosys=true
 -Djna.boot.library.path=$APPDIR/resources
 -Djna.library.path=$APPDIR/resources
+-Djna.nounpack=true
+-Djna.nosys=true
+-Dskiko.library.path=$APPDIR/resources
 ```
 
-This ensures JNA/JNI libraries are loaded from signed, pre-extracted locations instead of being dynamically extracted to temp at runtime.
+If your `jvmArgs` set `java.library.path`, `jna.boot.library.path` or `jna.library.path` themselves, your entries are kept after the extracted directory; if they set `jna.nounpack` or `jna.nosys`, your value is used.
+
+Libraries whose files are not recognised as native libraries (for example versioned `.so.N` files) stay in their JARs and load as before.
 
 ### 5. Sign Native Libraries (macOS)
 
-On macOS, all `.dylib` files in the sandboxed app's `Contents/Frameworks/` directory are individually code-signed so they pass Gatekeeper checks.
+On macOS, all `.dylib` files in the app's `Contents/Frameworks/` directory are individually code-signed so they pass Gatekeeper checks.
 
-### 6. Handle Skiko and icudtl.dat
+## What the Sandboxed Pipeline Adds
 
-The Skiko library path is adjusted to point to `Contents/Frameworks/` (macOS) or `resources/` (other platforms) instead of the app root. The companion `icudtl.dat` file is placed alongside the Skiko native library.
+When at least one store format is configured, Potassium builds a second app-image for the store formats. It shares the native library handling above and adds the store-specific parts: sandbox entitlements on macOS (see below), `<format>-sandboxed/` output directories, and its own AOT cache.
 
 ## macOS App Sandbox
 
@@ -219,11 +225,11 @@ Sandboxed outputs go to `<format>-sandboxed/` subdirectories and are uploaded al
 
 | Task | Description |
 |------|-------------|
-| `extractNativeLibsForSandboxing` | Extract `.dylib`/`.so`/`.dll` from dependency JARs |
-| `stripNativeLibsFromJars` | Rewrite JARs without native libraries |
-| `prepareSandboxedAppResources` | Merge app resources + extracted native libs |
-| `createSandboxedDistributable` | Build app-image with sandbox JVM args |
-| `generateSandboxedAotCache` | AOT cache for sandboxed distributable |
-| `package<Pkg\|AppX\|Flatpak>` | Final packaging using sandboxed distributable |
+| `extractNativeLibs` | Extract `.dylib`/`.so`/`.dll` from dependency JARs (all builds) |
+| `stripNativeLibsFromJars` | Rewrite JARs without native libraries (all builds) |
+| `prepareDistributableAppResources` | Merge app resources + extracted native libs (all builds) |
+| `createSandboxedDistributable` | Build the store app-image |
+| `generateSandboxedAotCache` | AOT cache for the store distributable |
+| `package<Pkg\|AppX\|Flatpak>` | Final packaging using the store distributable |
 
-These tasks are only registered when at least one store format is configured.
+The last three are only registered when at least one store format is configured.

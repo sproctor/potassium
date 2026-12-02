@@ -4,7 +4,12 @@
 
 ### Bug Fixes
 
-- **Apps built with Compose 1.13 start again** — Skiko 0.156 (Compose 1.13) replaced the per-platform `skiko-awt-runtime-<os>-<arch>` jar with one `skiko-awt-runtime-all` jar. Potassium only unpacked the per-platform jar, so the Skiko native was left inside the jar while the launcher still pointed `skiko.library.path` at the app directory, and the packaged app failed at startup with `LibraryLoadException: Failed to load library …/libskiko-linux-x64.so`. The `-all` jar is now unpacked too, and other platforms' Skiko natives are dropped from it.
+- **Apps built with Compose 1.13 start again** — Skiko 0.156 (Compose 1.13) moved its natives from the per-platform `skiko-awt-runtime-<os>-<arch>` jar into one `skiko-awt-runtime-all` jar. Potassium found the Skiko native by that jar name, so it was no longer unpacked while the launcher still pointed `skiko.library.path` at the app directory, and the packaged app failed at startup with `LibraryLoadException: Failed to load library …/libskiko-linux-x64.so`.
+- **Native library stripping works with the configuration cache** — a package task reading the stripped main JAR captured the strip task itself, so builds with the configuration cache enabled failed to store it (`cannot serialize object of type 'AbstractStripNativeLibsFromJarsTask'`). This affected store formats before; it would now affect every build.
+
+### Changes
+
+- **Every build ships pre-extracted native libraries** — the native library handling of the store pipeline now applies to all JVM distributables: natives for the target are extracted from every dependency JAR by content (not by JAR name), stripped from the JARs, placed in the app's `resources/` (`Contents/Frameworks/` on macOS, signed there), and loaded from there via `java.library.path`, `jna.*` and `skiko.library.path`. Your own `java.library.path`/`jna.*` JVM args are merged in rather than overridden. The build now fails if Skiko is on the classpath without a native for the target. Tasks renamed: `extractNativeLibsForSandboxing` → `extractNativeLibs`, `prepareSandboxedAppResources` → `prepareDistributableAppResources`. See [Sandboxing → Native Libraries](sandboxing.md#native-libraries-all-builds).
 
 ## v0.7.1
 

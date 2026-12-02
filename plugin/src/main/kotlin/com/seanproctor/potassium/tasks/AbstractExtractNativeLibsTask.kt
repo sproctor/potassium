@@ -8,6 +8,7 @@ package com.seanproctor.potassium.tasks
 import com.seanproctor.potassium.internal.NativeLibArchDetector
 import com.seanproctor.potassium.internal.NativeLibArchDetector.NativeArch
 import com.seanproctor.potassium.internal.NativeLibArchDetector.NativeOs
+import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
@@ -25,8 +26,14 @@ import java.util.zip.ZipInputStream
  * Extracts native libraries from dependency JARs and places them in an output directory
  * so they can be included in app resources (and signed automatically by the packaging plugin).
  *
- * This is required for macOS App Sandbox compatibility: sandboxed apps cannot load
- * unsigned native code extracted to temp directories at runtime.
+ * Every packaged app loads its natives from there instead of unpacking them from JARs at runtime:
+ * sandboxed apps (macOS App Sandbox, MSIX, Flatpak) cannot load code from temp directories, natives
+ * unpacked at runtime are not covered by the app's signature, and Skiko loads only from
+ * `skiko.library.path` once it is set. Libraries are found by scanning every JAR, whatever its
+ * name, and matching each native's OS and architecture by path or binary header.
+ *
+ * Fails the build when Skiko is on the classpath but none of its natives for the target was found,
+ * since the packaged app would otherwise fail at startup.
  */
 @DisableCachingByDefault(because = "Extracts native libs from JARs; output depends on JAR content order")
 abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
@@ -56,6 +63,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         val expectedArch = mapArch(targetArch.get()) ?: return
 
         val extractedFiles = mutableSetOf<String>()
+        var hasSkiko = false
 
         for (jarFile in inputJars.files) {
             if (!jarFile.name.endsWith(".jar") || !jarFile.exists()) continue
@@ -63,36 +71,15 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
             ZipInputStream(BufferedInputStream(jarFile.inputStream())).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
+                    if (entry.name.startsWith(SKIKO_PACKAGE_PATH)) {
+                        hasSkiko = true
+                    }
+                    if (!entry.isDirectory && isSkikoWindowsDataFile(entry.name, expectedOs)) {
+                        extractOnce(jarFile, entry.name, outDir, extractedFiles)
+                    } else if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
                         val info = detectInfo(entry.name, zis)
                         if (shouldExtract(info, expectedOs, expectedArch)) {
-                            val fileName = entry.name.substringAfterLast('/')
-                            // Always flatten to the output root. We already filter by
-                            // target OS/arch so there are no naming conflicts, and
-                            // flattening is required for:
-                            //  1. macOS universal builds – lipo needs the same relative
-                            //     path in both the arm64 and x64 .app bundles.
-                            //  2. JNA boot library loading – jna.boot.library.path
-                            //     looks directly in the listed directories.
-                            //  3. Simplicity – a single java.library.path entry is
-                            //     enough for all native libs.
-                            val relativePath = fileName
-                            if (fileName in extractedFiles) {
-                                logger.warn(
-                                    "Sandboxing: skipping duplicate native lib" +
-                                        " '{}' from {} (already extracted from another JAR)",
-                                    fileName,
-                                    jarFile.name,
-                                )
-                            } else {
-                                val destFile = outDir.resolve(relativePath)
-                                destFile.parentFile.mkdirs()
-                                // Re-open the JAR to read the entry bytes
-                                // (we may have consumed some for header detection)
-                                extractEntry(jarFile, entry.name, destFile)
-                                extractedFiles.add(fileName)
-                                logger.lifecycle("Sandboxing: extracted '{}' from {}", relativePath, jarFile.name)
-                            }
+                            extractOnce(jarFile, entry.name, outDir, extractedFiles)
                         }
                     }
                     entry = zis.nextEntry
@@ -101,10 +88,51 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         }
 
         if (extractedFiles.isEmpty()) {
-            logger.lifecycle("Sandboxing: no native libraries found to extract from dependency JARs")
+            logger.lifecycle("Native libs: no native libraries found to extract from dependency JARs")
         } else {
-            logger.lifecycle("Sandboxing: extracted {} native lib(s) to {}", extractedFiles.size, outDir)
+            logger.lifecycle("Native libs: extracted {} file(s) to {}", extractedFiles.size, outDir)
         }
+
+        if (hasSkiko && extractedFiles.none { isSkikoNativeFileName(it) }) {
+            throw GradleException(
+                "Skiko is on the runtime classpath, but no Skiko native library for " +
+                    "${targetOs.get()}-${targetArch.get()} was found in any dependency JAR. The packaged app " +
+                    "points skiko.library.path at its extracted natives and would fail at startup. " +
+                    "Check that a Skiko runtime for this platform (e.g. compose.desktop.currentOs) " +
+                    "is a runtime dependency.",
+            )
+        }
+    }
+
+    /** Extracts [entryName] flat into [outDir] unless a file of that name was extracted already. */
+    private fun extractOnce(
+        jarFile: java.io.File,
+        entryName: String,
+        outDir: java.io.File,
+        extractedFiles: MutableSet<String>,
+    ) {
+        // Always flatten to the output root. We already filter by target OS/arch so there are
+        // no naming conflicts, and flattening is required for:
+        //  1. macOS universal builds – lipo needs the same relative path in both the arm64 and
+        //     x64 .app bundles.
+        //  2. JNA boot library loading – jna.boot.library.path looks directly in the listed
+        //     directories.
+        //  3. Simplicity – a single java.library.path entry is enough for all native libs.
+        val fileName = entryName.substringAfterLast('/')
+        if (fileName in extractedFiles) {
+            logger.warn(
+                "Native libs: skipping duplicate '{}' from {} (already extracted from another JAR)",
+                fileName,
+                jarFile.name,
+            )
+            return
+        }
+        val destFile = outDir.resolve(fileName)
+        destFile.parentFile.mkdirs()
+        // Re-open the JAR to read the entry bytes (we may have consumed some for header detection)
+        extractEntry(jarFile, entryName, destFile)
+        extractedFiles.add(fileName)
+        logger.lifecycle("Native libs: extracted '{}' from {}", fileName, jarFile.name)
     }
 
     private fun detectInfo(
@@ -194,3 +222,26 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         return totalRead
     }
 }
+
+/** Where Skiko's classes live; their presence means a Skiko native must be shipped. */
+private const val SKIKO_PACKAGE_PATH = "org/jetbrains/skiko/"
+
+/**
+ * Whether [fileName] is a Skiko native library: `libskiko*.so`/`.dylib` or `skiko*.dll`, which
+ * covers every Skiko flavour (`libskiko-linux-x64.so`, `skiko-ganesh-windows-x64.dll`, ...).
+ */
+internal fun isSkikoNativeFileName(fileName: String): Boolean =
+    when {
+        fileName.startsWith("libskiko") -> fileName.endsWith(".so") || fileName.endsWith(".dylib")
+        fileName.startsWith("skiko") -> fileName.endsWith(".dll")
+        else -> false
+    }
+
+/**
+ * On Windows, Skiko needs its ICU data file (`icudtl.dat`) next to its DLL. It is not a native
+ * library, so it is picked up here by name.
+ */
+internal fun isSkikoWindowsDataFile(
+    entryName: String,
+    targetOs: NativeOs,
+): Boolean = targetOs == NativeOs.WINDOWS && entryName.substringAfterLast('/') == "icudtl.dat"

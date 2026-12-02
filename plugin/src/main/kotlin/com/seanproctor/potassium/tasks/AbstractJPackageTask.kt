@@ -25,24 +25,19 @@ import com.seanproctor.potassium.internal.NoCertificateSigner
 import com.seanproctor.potassium.internal.PathingJarClasspath
 import com.seanproctor.potassium.internal.PlistKeys
 import com.seanproctor.potassium.internal.SKIKO_LIBRARY_PATH
-import com.seanproctor.potassium.internal.SkikoEntryAction
 import com.seanproctor.potassium.internal.applyMacBundleName
 import com.seanproctor.potassium.internal.cliArg
 import com.seanproctor.potassium.internal.files.FileCopyingProcessor
 import com.seanproctor.potassium.internal.files.MacJarSignFileCopyingProcessor
 import com.seanproctor.potassium.internal.files.SimpleFileCopyingProcessor
 import com.seanproctor.potassium.internal.files.copyTo
-import com.seanproctor.potassium.internal.files.copyZipEntry
 import com.seanproctor.potassium.internal.files.findOutputFileOrDir
 import com.seanproctor.potassium.internal.files.isDylibPath
 import com.seanproctor.potassium.internal.files.isJarFile
 import com.seanproctor.potassium.internal.files.mangledName
 import com.seanproctor.potassium.internal.files.normalizedPath
-import com.seanproctor.potassium.internal.files.transformJar
-import com.seanproctor.potassium.internal.isSkikoRuntimeJarFor
 import com.seanproctor.potassium.internal.javaOption
 import com.seanproctor.potassium.internal.macAppBundleDir
-import com.seanproctor.potassium.internal.skikoEntryAction
 import com.seanproctor.potassium.internal.utils.OS
 import com.seanproctor.potassium.internal.utils.clearDirs
 import com.seanproctor.potassium.internal.utils.currentOS
@@ -58,7 +53,6 @@ import com.seanproctor.potassium.internal.validation.validate
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
@@ -143,12 +137,6 @@ abstract class AbstractJPackageTask
          */
         @get:Input
         val mangleJarFilesNames: Property<Boolean> = objects.notNullProperty(true)
-
-        /**
-         * Indicates that task will get the uber JAR as input.
-         */
-        @get:Input
-        val packageFromUberJar: Property<Boolean> = objects.notNullProperty(false)
 
         @get:InputFile
         @get:Optional
@@ -286,9 +274,6 @@ abstract class AbstractJPackageTask
         @get:Optional
         val macOsSdkVersion: Property<String> = objects.nullableProperty()
 
-        @get:Input
-        val sandboxingEnabled: Property<Boolean> = objects.notNullProperty(false)
-
         private val iconMapping by lazy {
             val icons = fileAssociations.get().mapNotNull { it.iconFile }.distinct()
             if (icons.isEmpty()) return@lazy emptyMap()
@@ -358,8 +343,6 @@ abstract class AbstractJPackageTask
             )
 
         @get:LocalState
-        protected val skikoDir: Provider<Directory> = project.layout.buildDirectory.dir("potassium/tmp/skiko")
-
         @get:Internal
         private val libsDir: Provider<Directory> =
             workingDir.map {
@@ -422,12 +405,9 @@ abstract class AbstractJPackageTask
                 launcherJvmArgs.orNull?.forEach {
                     javaOption(it)
                 }
-                val skikoPath =
-                    when {
-                        sandboxingEnabled.get() && currentOS == OS.MacOS -> appDir("..", "Frameworks")
-                        sandboxingEnabled.get() -> appDir("resources")
-                        else -> appDir()
-                    }
+                // Native libs, Skiko's among them, are extracted into the app resources at build time
+                // (moved to Contents/Frameworks on macOS); Skiko loads only from this path when set.
+                val skikoPath = if (currentOS == OS.MacOS) appDir("..", "Frameworks") else appDir("resources")
                 javaOption("-D$SKIKO_LIBRARY_PATH=$skikoPath")
                 if (currentOS == OS.MacOS) {
                     macDockName.orNull?.let { dockName ->
@@ -562,20 +542,11 @@ abstract class AbstractJPackageTask
                 return targetFile
             }
 
-            // skiko can be bundled to the main uber jar by proguard
-            fun File.isMainUberJar() = packageFromUberJar.get() && name == launcherMainJar.ioFile.name
-
             val outdatedLibs = invalidateMappedLibs(inputChanges)
             for (sourceFile in outdatedLibs) {
                 assert(sourceFile.exists()) { "Lib file does not exist: $sourceFile" }
 
-                libsMapping[sourceFile] =
-                    if (isSkikoForCurrentOS(sourceFile) || sourceFile.isMainUberJar()) {
-                        val unpackedFiles = unpackSkikoForCurrentOS(sourceFile, skikoDir.ioFile, fileOperations)
-                        unpackedFiles.map { copyFileToLibsDir(it) }
-                    } else {
-                        listOf(copyFileToLibsDir(sourceFile))
-                    }
+                libsMapping[sourceFile] = listOf(copyFileToLibsDir(sourceFile))
             }
 
             // todo: incremental copy
@@ -591,16 +562,6 @@ abstract class AbstractJPackageTask
                     } else {
                         file.copyTo(destFile)
                     }
-                }
-            }
-
-            // When sandboxing is enabled, Skiko's native DLL is in resources/ but its companion
-            // data file (icudtl.dat) is extracted by unpackSkikoForCurrentOS to libsDir.
-            // Copy it next to the DLL so SkLoadICU can find it.
-            if (sandboxingEnabled.get()) {
-                val icudtl = libsDir.resolve("icudtl.dat")
-                if (icudtl.exists()) {
-                    icudtl.copyTo(destResourcesDir.resolve("icudtl.dat"), overwrite = true)
                 }
             }
 
@@ -695,9 +656,7 @@ abstract class AbstractJPackageTask
                 }
             }
 
-            if (sandboxingEnabled.get()) {
-                moveNativeLibsToFrameworks(appDir, macSigner, appEntitlementsFile)
-            }
+            moveNativeLibsToFrameworks(appDir, macSigner, appEntitlementsFile)
 
             // Generate and embed launch agent plists before signing
             val launchAgentDefs = macLaunchAgents.get()
@@ -950,31 +909,4 @@ private class FilesMapping : Serializable {
     private fun readObject(stream: ObjectInputStream) {
         mapping = stream.readObject() as HashMap<File, List<File>>
     }
-}
-
-private fun isSkikoForCurrentOS(lib: File): Boolean = isSkikoRuntimeJarFor(lib.name, currentTarget)
-
-private fun unpackSkikoForCurrentOS(
-    sourceJar: File,
-    skikoDir: File,
-    fileOperations: FileSystemOperations,
-): List<File> {
-    // output files: unpacked libs, corresponding .sha256 files, and target jar
-    val outputFiles = ArrayList<File>()
-    val targetJar = skikoDir.resolve(sourceJar.name)
-    outputFiles.add(targetJar)
-
-    fileOperations.clearDirs(skikoDir)
-    transformJar(sourceJar, targetJar) { entry, zin, zout ->
-        when (skikoEntryAction(entry.name, currentTarget)) {
-            SkikoEntryAction.UNPACK -> {
-                val unpackedFile = skikoDir.resolve(entry.name.substringAfterLast("/"))
-                zin.copyTo(unpackedFile)
-                outputFiles.add(unpackedFile)
-            }
-            SkikoEntryAction.DROP -> Unit
-            SkikoEntryAction.KEEP -> copyZipEntry(entry, zin, zout)
-        }
-    }
-    return outputFiles
 }

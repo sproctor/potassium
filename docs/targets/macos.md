@@ -277,7 +277,7 @@ See [CI/CD](../ci-cd.md#universal-macos-binaries) for the GitHub Actions workflo
 
 ## App Sandbox (PKG)
 
-PKG targets automatically use the sandboxed build pipeline. The plugin extracts native libraries from JARs, signs them individually, and injects JVM arguments so all native code loads from signed, pre-extracted locations.
+PKG targets automatically use the sandboxed build pipeline, which adds the App Sandbox entitlements. As in every build, native libraries are extracted from JARs, signed individually, and loaded from those signed, pre-extracted locations (see [Sandboxing → Native Libraries](../sandboxing.md#native-libraries-all-builds)).
 
 Default sandbox entitlements grant network access and user-selected file access. Override them for additional capabilities:
 

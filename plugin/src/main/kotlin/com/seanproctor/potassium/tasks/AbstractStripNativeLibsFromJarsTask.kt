@@ -28,7 +28,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * Strips native libraries from dependency JARs when sandboxing is enabled.
+ * Strips native libraries from dependency JARs.
  *
  * Since [AbstractExtractNativeLibsTask] already extracts native libs into the app resources
  * directory, keeping them inside the JARs would cause duplication in the final package.
@@ -49,12 +49,14 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    // Zips the two properties instead of reading mainJarName inside the lambda: a lambda that
+    // captures this task cannot be stored in the configuration cache by tasks consuming it.
     @get:Internal
     val mainJarInOutputDir: Provider<RegularFile>
         get() =
-            outputDir.map { dir ->
+            outputDir.zip(mainJarName) { dir, mainJar ->
                 val metaFile = dir.asFile.resolve(MAIN_JAR_META_FILE)
-                val mangledName = if (metaFile.exists()) metaFile.readText().trim() else mainJarName.get()
+                val mangledName = if (metaFile.exists()) metaFile.readText().trim() else mainJar
                 dir.file(mangledName)
             }
 
@@ -109,7 +111,7 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
                     while (entry != null) {
                         if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
                             logger.lifecycle(
-                                "Sandboxing: stripped '{}' from {}",
+                                "Native libs: stripped '{}' from {}",
                                 entry.name,
                                 file.name,
                             )
@@ -139,7 +141,7 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
 
         if (strippedCount > 0) {
             logger.lifecycle(
-                "Sandboxing: stripped {} native lib(s) from JARs to avoid duplication with extracted resources",
+                "Native libs: stripped {} native lib(s) from JARs to avoid duplication with extracted resources",
                 strippedCount,
             )
         }
