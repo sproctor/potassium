@@ -50,7 +50,7 @@ plugins {
     kotlin("jvm") version "..."
     id("org.jetbrains.kotlin.plugin.compose") version "..."
     id("org.jetbrains.compose") version "..."
-    id("com.seanproctor.potassium") version "0.7.1"
+    id("com.seanproctor.potassium") version "0.7.2"
 }
 
 potassium {
@@ -76,7 +76,7 @@ potassium {
 ## Coordinates
 
 - **Plugin id:** `com.seanproctor.potassium`
-- **Latest version:** `0.7.1`
+- **Latest version:** `0.7.2`
 - **Published to:** Maven Central
 - **Repository:** [github.com/sproctor/potassium](https://github.com/sproctor/potassium)
 

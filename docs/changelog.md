@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.2
+
+**Released: 2026-12-03**
 
 ### Bug Fixes
 
