@@ -74,7 +74,6 @@ import org.gradle.process.ExecResult
 import org.gradle.work.ChangeType
 import org.gradle.work.DisableCachingByDefault
 import org.gradle.work.InputChanges
-import org.jetbrains.kotlin.gradle.internal.ensureParentDirsCreated
 import java.io.File
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
@@ -779,7 +778,6 @@ abstract class AbstractJPackageTask
             if (iconMapping.isNotEmpty()) {
                 for ((originalIcon, newIcon) in iconMapping) {
                     if (originalIcon.exists()) {
-                        newIcon.ensureParentDirsCreated()
                         originalIcon.copyTo(newIcon)
                     }
                 }

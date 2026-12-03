@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     kotlin("jvm")
@@ -17,9 +18,14 @@ dependencies {
 }
 
 kotlin {
+    coreLibrariesVersion = libs.versions.kotlinCoreLibraries.get()
     explicitApi()
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+        // Compiled for Kotlin 2.3 (with the 2.3 stdlib, see coreLibrariesVersion), so apps on Kotlin
+        // 2.3 or newer can use it however new the Kotlin that builds it.
+        apiVersion.set(KotlinVersion.KOTLIN_2_3)
+        languageVersion.set(KotlinVersion.KOTLIN_2_3)
     }
 }
 

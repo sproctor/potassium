@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     kotlin("jvm")
@@ -17,7 +18,6 @@ dependencies {
     compileOnly(libs.agp.api)
 
     implementation(libs.download.task)
-    implementation(libs.kotlin.poet)
     implementation(libs.batik.transcoder)
     implementation(libs.thumbnailator)
     implementation(libs.asm)
@@ -221,8 +221,14 @@ java {
 }
 
 kotlin {
+    coreLibrariesVersion = libs.versions.kotlinCoreLibraries.get()
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_11)
+        // Gradle runs plugins against the Kotlin stdlib it bundles, whatever compiled them, so this
+        // must not be newer than what the oldest supported Gradle ships, or the plugin may call
+        // stdlib APIs that are missing there.
+        apiVersion.set(KotlinVersion.KOTLIN_2_3)
+        languageVersion.set(KotlinVersion.KOTLIN_2_3)
         // The plugin's own code freely uses APIs marked @PotassiumInternal (e.g. TargetFormat);
         // consumers must opt in explicitly.
         optIn.add("com.seanproctor.potassium.PotassiumInternal")
