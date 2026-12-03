@@ -7,7 +7,8 @@
 [![Packager](https://img.shields.io/maven-central/v/com.seanproctor/potassium-packager?label=potassium-packager)](https://central.sonatype.com/artifact/com.seanproctor/potassium-packager)
 [![Updater](https://img.shields.io/maven-central/v/com.seanproctor/potassium-updater?label=potassium-updater)](https://central.sonatype.com/artifact/com.seanproctor/potassium-updater)
 [![License: MIT](https://img.shields.io/github/license/sproctor/potassium)](https://github.com/sproctor/potassium/blob/main/LICENSE)
-![Kotlin](https://img.shields.io/badge/Kotlin-2.0%2B-7F52FF?logo=kotlin&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.3%2B-7F52FF?logo=kotlin&logoColor=white)
+![Gradle](https://img.shields.io/badge/Gradle-9%2B-02303A?logo=gradle&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-blue)
 
 **Potassium packages, distributes, and auto-updates Compose / JVM desktop applications** on macOS, Windows, and Linux. It ships two artifacts from one repo:

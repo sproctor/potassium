@@ -7,6 +7,9 @@ detekt = "2.0.0-alpha.7"
 downloadTask = "5.7.0"
 junit = "4.13.2"
 kotlin = "2.5.0"
+# The Kotlin stdlib the published artifacts declare: the latest of the 2.3 language level they
+# are compiled for (see apiVersion in plugin/ and updater/), not the compiler's own.
+kotlinCoreLibraries = "2.3.21"
 kotlinPoet = "2.4.0"
 ktlintGradle = "14.2.0"
 serialization = "1.13.0"

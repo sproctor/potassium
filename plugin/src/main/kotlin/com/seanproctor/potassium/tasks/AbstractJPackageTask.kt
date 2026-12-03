@@ -778,7 +778,6 @@ abstract class AbstractJPackageTask
             if (iconMapping.isNotEmpty()) {
                 for ((originalIcon, newIcon) in iconMapping) {
                     if (originalIcon.exists()) {
-                        newIcon.parentFile.mkdirs()
                         originalIcon.copyTo(newIcon)
                     }
                 }
