@@ -18,7 +18,6 @@ dependencies {
     compileOnly(libs.agp.api)
 
     implementation(libs.download.task)
-    implementation(libs.kotlin.poet)
     implementation(libs.batik.transcoder)
     implementation(libs.thumbnailator)
     implementation(libs.asm)

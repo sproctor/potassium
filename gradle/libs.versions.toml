@@ -10,7 +10,6 @@ kotlin = "2.5.0"
 # The Kotlin stdlib the published artifacts declare: the latest of the 2.3 language level they
 # are compiled for (see apiVersion in plugin/ and updater/), not the compiler's own.
 kotlinCoreLibraries = "2.3.21"
-kotlinPoet = "2.4.0"
 ktlintGradle = "14.2.0"
 serialization = "1.13.0"
 thumbnailator = "0.4.21"
@@ -33,6 +32,5 @@ batik-transcoder = { module = "org.apache.xmlgraphics:batik-transcoder", version
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 download-task = { module = "de.undercouch:gradle-download-task", version.ref = "downloadTask" }
 junit = { module = "junit:junit", version.ref = "junit" }
-kotlin-poet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinPoet" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 thumbnailator = { module = "net.coobird:thumbnailator", version.ref = "thumbnailator" }
