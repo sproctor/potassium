@@ -81,6 +81,7 @@ import java.io.ObjectOutputStream
 import java.io.Serializable
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.util.ArrayList
 import java.util.Calendar
 import java.util.HashMap
@@ -368,6 +369,14 @@ abstract class AbstractJPackageTask
         @get:Optional
         @get:PathSensitive(PathSensitivity.RELATIVE)
         val extractedNativeLibsDir: DirectoryProperty = objects.directoryProperty()
+
+        /**
+         * The app's own `appResources` folders. A native that the app ships there itself (identical to
+         * an extracted one) is copied, not moved, so the app still finds it in its resources.
+         */
+        @get:InputFiles
+        @get:PathSensitive(PathSensitivity.RELATIVE)
+        val appResourceSourceDirs: ConfigurableFileCollection = objects.fileCollection()
 
         @get:Internal
         private val libsMappingFile: Provider<RegularFile> =
@@ -659,18 +668,19 @@ abstract class AbstractJPackageTask
                 } else {
                     imageDir.resolve("lib/app/resources") to imageDir.resolve("lib/runtime/lib")
                 }
+            val shippedAsAppResources = nativeLibsShippedAsAppResources()
             var moved = 0
             for (lib in nativeLibs) {
                 val source = resourcesDir.resolve(lib.name)
                 val target = runtimeLibDir.resolve(lib.name)
                 when {
                     !target.exists() -> {
-                        Files.move(source.toPath(), target.toPath())
+                        relocateNativeLib(source, target, keepSource = lib.name in shippedAsAppResources)
                         moved++
                     }
                     source.readBytes().contentEquals(target.readBytes()) -> {
                         logger.info("Native libs: '{}' is identical to the Java runtime's copy; dropped", lib.name)
-                        Files.delete(source.toPath())
+                        if (lib.name !in shippedAsAppResources) Files.delete(source.toPath())
                     }
                     else ->
                         error(
@@ -680,6 +690,31 @@ abstract class AbstractJPackageTask
                 }
             }
             logger.info("Native libs: moved {} file(s) to {}", moved, runtimeLibDir)
+        }
+
+        /** Names of the files at the top of the app's own [appResourceSourceDirs]. */
+        private fun nativeLibsShippedAsAppResources(): Set<String> =
+            appResourceSourceDirs.files
+                .flatMap { dir ->
+                    dir
+                        .listFiles()
+                        ?.filter { it.isFile }
+                        ?.map { it.name }
+                        .orEmpty()
+                }.toSet()
+
+        /** Moves [source] to [target], or copies it when the app ships it as a resource itself. */
+        private fun relocateNativeLib(
+            source: File,
+            target: File,
+            keepSource: Boolean,
+        ) {
+            target.parentFile.mkdirs()
+            if (keepSource) {
+                Files.copy(source.toPath(), target.toPath(), StandardCopyOption.COPY_ATTRIBUTES)
+            } else {
+                Files.move(source.toPath(), target.toPath())
+            }
         }
 
         @Suppress("NestedBlockDepth")
@@ -752,8 +787,10 @@ abstract class AbstractJPackageTask
         }
 
         /**
-         * Moves native libraries from `Contents/app/resources/` to `Contents/Frameworks/`
-         * (Apple convention for sandboxed apps) and signs them.
+         * Moves native libraries from `Contents/app/resources/` to `Contents/Frameworks/` (Apple
+         * convention) and signs them. Mac App Store builds move every dylib in the resources (the App
+         * Sandbox build always did); other builds move only the extracted natives, and copy those the
+         * app also ships as resources itself, so the app's own files stay where it put them.
          */
         private fun moveNativeLibsToFrameworks(
             appDir: File,
@@ -762,7 +799,20 @@ abstract class AbstractJPackageTask
         ) {
             val resourcesDir = appDir.resolve("Contents/app/resources")
             val frameworksDir = appDir.resolve("Contents/Frameworks")
-            if (resourcesDir.exists()) {
+            if (resourcesDir.exists() && macAppStore.orNull != true) {
+                frameworksDir.mkdirs()
+                val shippedAsAppResources = nativeLibsShippedAsAppResources()
+                extractedNativeLibsDir.ioFile.listFiles().orEmpty().filter { it.isFile }.forEach { lib ->
+                    val source = resourcesDir.resolve(lib.name)
+                    if (source.isFile) {
+                        relocateNativeLib(
+                            source,
+                            frameworksDir.resolve(lib.name),
+                            keepSource = lib.name in shippedAsAppResources,
+                        )
+                    }
+                }
+            } else if (resourcesDir.exists()) {
                 frameworksDir.mkdirs()
                 resourcesDir.walk().forEach { file ->
                     if (file == resourcesDir) return@forEach

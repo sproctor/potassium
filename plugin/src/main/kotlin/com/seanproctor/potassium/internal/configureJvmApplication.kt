@@ -43,6 +43,7 @@ import com.seanproctor.potassium.tasks.AbstractStripNativeLibsFromJarsTask
 import com.seanproctor.potassium.tasks.AbstractSuggestModulesTask
 import com.seanproctor.potassium.tasks.AbstractUnpackDefaultApplicationResourcesTask
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
@@ -187,17 +188,7 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             taskNameAction = "prepare",
             taskNameObject = "distributableAppResources",
         ) {
-            val appResourcesRootDir = app.nativeDistributions.appResourcesRootDir
-            val appResourceDirs =
-                if (appResourcesRootDir.isPresent) {
-                    listOf(
-                        appResourcesRootDir.dir("common"),
-                        appResourcesRootDir.dir(currentOS.id),
-                        appResourcesRootDir.dir(targetTarget.id),
-                    )
-                } else {
-                    emptyList()
-                }
+            val appResourceDirs = appResourceSourceDirs()
             appResourceDirs.forEach { from(it) }
 
             dependsOn(extractNativeLibs)
@@ -721,6 +712,7 @@ private fun JvmApplicationContext.configurePackageTask(
         val resourcesDir = packageTask.project.layout.dir(prepareResources.map { it.destinationDir })
         packageTask.appResourcesDir.set(resourcesDir)
     }
+    packageTask.appResourceSourceDirs.from(appResourceSourceDirs())
 
     checkRuntime?.let { checkRuntime ->
         packageTask.dependsOn(checkRuntime)
@@ -1201,4 +1193,15 @@ internal fun isShippedAsAppResource(
         val resource = dir.resolve(nativeLib.name)
         resource.isFile && resource.length() == nativeLib.length() && resource.readBytes().contentEquals(content)
     }
+}
+
+/** The app's own `appResources` folders that apply to this build (common, OS, OS and architecture). */
+private fun JvmApplicationContext.appResourceSourceDirs(): List<Provider<Directory>> {
+    val appResourcesRootDir = app.nativeDistributions.appResourcesRootDir
+    if (!appResourcesRootDir.isPresent) return emptyList()
+    return listOf(
+        appResourcesRootDir.dir("common"),
+        appResourcesRootDir.dir(currentOS.id),
+        appResourcesRootDir.dir(targetTarget.id),
+    )
 }

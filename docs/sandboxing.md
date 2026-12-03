@@ -57,6 +57,8 @@ Once jpackage has built the app image, the extracted natives are moved out of th
 
 On Linux and Windows this is the bundled runtime's own library directory, which `System.loadLibrary` searches before `java.library.path`.
 
+Only the extracted natives are moved, and a native the app also ships in its own `appResources` is copied instead, so the app's own files stay in its resources directory. Mac App Store builds are the exception: there every `.dylib` in the resources directory, and any `icudtl.dat`, is moved to `Contents/Frameworks/`.
+
 A native named like a file the runtime already has is not extracted. If the two are identical, the runtime's copy serves both. If they differ (for example `msvcp140.dll` and `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too), the native is left in its JAR, not stripped, so the library keeps unpacking and loading its own copy at runtime as it did before; the build logs which natives were left.
 
 ### 5. Inject Native Library JVM Arguments
