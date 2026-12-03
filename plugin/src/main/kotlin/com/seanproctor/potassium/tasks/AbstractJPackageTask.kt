@@ -31,18 +31,15 @@ import com.seanproctor.potassium.internal.files.FileCopyingProcessor
 import com.seanproctor.potassium.internal.files.MacJarSignFileCopyingProcessor
 import com.seanproctor.potassium.internal.files.SimpleFileCopyingProcessor
 import com.seanproctor.potassium.internal.files.copyTo
-import com.seanproctor.potassium.internal.files.copyZipEntry
 import com.seanproctor.potassium.internal.files.findOutputFileOrDir
 import com.seanproctor.potassium.internal.files.isDylibPath
 import com.seanproctor.potassium.internal.files.isJarFile
 import com.seanproctor.potassium.internal.files.mangledName
 import com.seanproctor.potassium.internal.files.normalizedPath
-import com.seanproctor.potassium.internal.files.transformJar
 import com.seanproctor.potassium.internal.javaOption
 import com.seanproctor.potassium.internal.macAppBundleDir
 import com.seanproctor.potassium.internal.utils.OS
 import com.seanproctor.potassium.internal.utils.clearDirs
-import com.seanproctor.potassium.internal.utils.currentArch
 import com.seanproctor.potassium.internal.utils.currentOS
 import com.seanproctor.potassium.internal.utils.currentTarget
 import com.seanproctor.potassium.internal.utils.delete
@@ -56,7 +53,6 @@ import com.seanproctor.potassium.internal.validation.validate
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RegularFile
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
@@ -85,6 +81,7 @@ import java.io.ObjectOutputStream
 import java.io.Serializable
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.util.ArrayList
 import java.util.Calendar
 import java.util.HashMap
@@ -141,12 +138,6 @@ abstract class AbstractJPackageTask
          */
         @get:Input
         val mangleJarFilesNames: Property<Boolean> = objects.notNullProperty(true)
-
-        /**
-         * Indicates that task will get the uber JAR as input.
-         */
-        @get:Input
-        val packageFromUberJar: Property<Boolean> = objects.notNullProperty(false)
 
         @get:InputFile
         @get:Optional
@@ -284,9 +275,6 @@ abstract class AbstractJPackageTask
         @get:Optional
         val macOsSdkVersion: Property<String> = objects.nullableProperty()
 
-        @get:Input
-        val sandboxingEnabled: Property<Boolean> = objects.notNullProperty(false)
-
         private val iconMapping by lazy {
             val icons = fileAssociations.get().mapNotNull { it.iconFile }.distinct()
             if (icons.isEmpty()) return@lazy emptyMap()
@@ -356,8 +344,6 @@ abstract class AbstractJPackageTask
             )
 
         @get:LocalState
-        protected val skikoDir: Provider<Directory> = project.layout.buildDirectory.dir("potassium/tmp/skiko")
-
         @get:Internal
         private val libsDir: Provider<Directory> =
             workingDir.map {
@@ -372,6 +358,25 @@ abstract class AbstractJPackageTask
 
         @get:Internal
         val appResourcesDir: DirectoryProperty = objects.directoryProperty()
+
+        /**
+         * Native libraries extracted from the dependency JARs (and stripped from them), or absent
+         * when the app unpacks natives from its JARs at runtime. They reach the image through
+         * [appResourcesDir]; after jpackage runs they are moved to where the app loads them from:
+         * the runtime's own library directory on Linux and Windows, `Contents/Frameworks` on macOS.
+         */
+        @get:InputDirectory
+        @get:Optional
+        @get:PathSensitive(PathSensitivity.RELATIVE)
+        val extractedNativeLibsDir: DirectoryProperty = objects.directoryProperty()
+
+        /**
+         * The app's own `appResources` folders. A native that the app ships there itself (identical to
+         * an extracted one) is copied, not moved, so the app still finds it in its resources.
+         */
+        @get:InputFiles
+        @get:PathSensitive(PathSensitivity.RELATIVE)
+        val appResourceSourceDirs: ConfigurableFileCollection = objects.fileCollection()
 
         @get:Internal
         private val libsMappingFile: Provider<RegularFile> =
@@ -420,13 +425,17 @@ abstract class AbstractJPackageTask
                 launcherJvmArgs.orNull?.forEach {
                     javaOption(it)
                 }
-                val skikoPath =
-                    when {
-                        sandboxingEnabled.get() && currentOS == OS.MacOS -> appDir("..", "Frameworks")
-                        sandboxingEnabled.get() -> appDir("resources")
-                        else -> appDir()
-                    }
-                javaOption("-D$SKIKO_LIBRARY_PATH=$skikoPath")
+                // Skiko loads only from this path when set, so it is set only when its native was
+                // extracted at build time; otherwise Skiko unpacks it from its JAR as under `run`.
+                if (extractedNativeLibsDir.isPresent) {
+                    val skikoPath =
+                        when (currentOS) {
+                            OS.MacOS -> appDir("..", "Frameworks")
+                            OS.Linux -> appDir("..", "runtime", "lib")
+                            OS.Windows -> appDir("..", "runtime", "bin")
+                        }
+                    javaOption("-D$SKIKO_LIBRARY_PATH=$skikoPath")
+                }
                 if (currentOS == OS.MacOS) {
                     macDockName.orNull?.let { dockName ->
                         javaOption("-Xdock:name=$dockName")
@@ -560,20 +569,11 @@ abstract class AbstractJPackageTask
                 return targetFile
             }
 
-            // skiko can be bundled to the main uber jar by proguard
-            fun File.isMainUberJar() = packageFromUberJar.get() && name == launcherMainJar.ioFile.name
-
             val outdatedLibs = invalidateMappedLibs(inputChanges)
             for (sourceFile in outdatedLibs) {
                 assert(sourceFile.exists()) { "Lib file does not exist: $sourceFile" }
 
-                libsMapping[sourceFile] =
-                    if (isSkikoForCurrentOS(sourceFile) || sourceFile.isMainUberJar()) {
-                        val unpackedFiles = unpackSkikoForCurrentOS(sourceFile, skikoDir.ioFile, fileOperations)
-                        unpackedFiles.map { copyFileToLibsDir(it) }
-                    } else {
-                        listOf(copyFileToLibsDir(sourceFile))
-                    }
+                libsMapping[sourceFile] = listOf(copyFileToLibsDir(sourceFile))
             }
 
             // todo: incremental copy
@@ -589,16 +589,6 @@ abstract class AbstractJPackageTask
                     } else {
                         file.copyTo(destFile)
                     }
-                }
-            }
-
-            // When sandboxing is enabled, Skiko's native DLL is in resources/ but its companion
-            // data file (icudtl.dat) is extracted by unpackSkikoForCurrentOS to libsDir.
-            // Copy it next to the DLL so SkLoadICU can find it.
-            if (sandboxingEnabled.get()) {
-                val icudtl = libsDir.resolve("icudtl.dat")
-                if (icudtl.exists()) {
-                    icudtl.copyTo(destResourcesDir.resolve("icudtl.dat"), overwrite = true)
                 }
             }
 
@@ -640,6 +630,7 @@ abstract class AbstractJPackageTask
 
         override fun checkResult(result: ExecResult) {
             super.checkResult(result)
+            moveNativeLibsToRuntimeIfNeeded()
             modifyRuntimeOnMacOsIfNeeded()
             // Linux only: shrink the jpackage launcher's serialized classpath so the parent
             // process's single pipe read cannot short-read (JDK-8380085).
@@ -648,6 +639,82 @@ abstract class AbstractJPackageTask
             }
             val outputFile = findOutputFileOrDir(destinationDir.ioFile, targetFormat)
             logger.lifecycle("The distribution is written to ${outputFile.canonicalPath}")
+        }
+
+        /**
+         * Linux and Windows: moves the extracted native libs from `app/resources` into the bundled
+         * runtime's library directory (`lib/runtime/lib`, `runtime\bin`). `System.loadLibrary`
+         * searches that directory (`sun.boot.library.path`) before `java.library.path`, so the
+         * packaged app finds them there.
+         *
+         * A native named like a file of the runtime is normally not extracted at all (see
+         * [AbstractExtractNativeLibsTask.runtimeImage]); if one still turns up, an identical copy is
+         * dropped and a different one fails the build.
+         */
+        private fun moveNativeLibsToRuntimeIfNeeded() {
+            if (currentOS == OS.MacOS || targetFormat != TargetFormat.JpackageImage) return
+            val nativeLibs =
+                extractedNativeLibsDir.ioFileOrNull
+                    ?.listFiles()
+                    ?.filter { it.isFile }
+                    .orEmpty()
+            if (nativeLibs.isEmpty()) return
+            val imageDir =
+                PathingJarClasspath.resolveLinuxAppImageDir(destinationDir.ioFile, packageName.get())
+                    ?: error("Cannot find the app image in ${destinationDir.ioFile}")
+            val (resourcesDir, runtimeLibDir) =
+                if (currentOS == OS.Windows) {
+                    imageDir.resolve("app/resources") to imageDir.resolve("runtime/bin")
+                } else {
+                    imageDir.resolve("lib/app/resources") to imageDir.resolve("lib/runtime/lib")
+                }
+            val shippedAsAppResources = nativeLibsShippedAsAppResources()
+            var moved = 0
+            for (lib in nativeLibs) {
+                val source = resourcesDir.resolve(lib.name)
+                val target = runtimeLibDir.resolve(lib.name)
+                when {
+                    !target.exists() -> {
+                        relocateNativeLib(source, target, keepSource = lib.name in shippedAsAppResources)
+                        moved++
+                    }
+                    source.readBytes().contentEquals(target.readBytes()) -> {
+                        logger.info("Native libs: '{}' is identical to the Java runtime's copy; dropped", lib.name)
+                        if (lib.name !in shippedAsAppResources) Files.delete(source.toPath())
+                    }
+                    else ->
+                        error(
+                            "Native library '${lib.name}' differs from the Java runtime's $target, which " +
+                                "extractNativeLibs should have left in its JAR",
+                        )
+                }
+            }
+            logger.info("Native libs: moved {} file(s) to {}", moved, runtimeLibDir)
+        }
+
+        /** Names of the files at the top of the app's own [appResourceSourceDirs]. */
+        private fun nativeLibsShippedAsAppResources(): Set<String> =
+            appResourceSourceDirs.files
+                .flatMap { dir ->
+                    dir
+                        .listFiles()
+                        ?.filter { it.isFile }
+                        ?.map { it.name }
+                        .orEmpty()
+                }.toSet()
+
+        /** Moves [source] to [target], or copies it when the app ships it as a resource itself. */
+        private fun relocateNativeLib(
+            source: File,
+            target: File,
+            keepSource: Boolean,
+        ) {
+            target.parentFile.mkdirs()
+            if (keepSource) {
+                Files.copy(source.toPath(), target.toPath(), StandardCopyOption.COPY_ATTRIBUTES)
+            } else {
+                Files.move(source.toPath(), target.toPath())
+            }
         }
 
         @Suppress("NestedBlockDepth")
@@ -693,7 +760,7 @@ abstract class AbstractJPackageTask
                 }
             }
 
-            if (sandboxingEnabled.get()) {
+            if (extractedNativeLibsDir.isPresent) {
                 moveNativeLibsToFrameworks(appDir, macSigner, appEntitlementsFile)
             }
 
@@ -720,8 +787,10 @@ abstract class AbstractJPackageTask
         }
 
         /**
-         * Moves native libraries from `Contents/app/resources/` to `Contents/Frameworks/`
-         * (Apple convention for sandboxed apps) and signs them.
+         * Moves native libraries from `Contents/app/resources/` to `Contents/Frameworks/` (Apple
+         * convention) and signs them. Mac App Store builds move every dylib in the resources (the App
+         * Sandbox build always did); other builds move only the extracted natives, and copy those the
+         * app also ships as resources itself, so the app's own files stay where it put them.
          */
         private fun moveNativeLibsToFrameworks(
             appDir: File,
@@ -730,7 +799,20 @@ abstract class AbstractJPackageTask
         ) {
             val resourcesDir = appDir.resolve("Contents/app/resources")
             val frameworksDir = appDir.resolve("Contents/Frameworks")
-            if (resourcesDir.exists()) {
+            if (resourcesDir.exists() && macAppStore.orNull != true) {
+                frameworksDir.mkdirs()
+                val shippedAsAppResources = nativeLibsShippedAsAppResources()
+                extractedNativeLibsDir.ioFile.listFiles().orEmpty().filter { it.isFile }.forEach { lib ->
+                    val source = resourcesDir.resolve(lib.name)
+                    if (source.isFile) {
+                        relocateNativeLib(
+                            source,
+                            frameworksDir.resolve(lib.name),
+                            keepSource = lib.name in shippedAsAppResources,
+                        )
+                    }
+                }
+            } else if (resourcesDir.exists()) {
                 frameworksDir.mkdirs()
                 resourcesDir.walk().forEach { file ->
                     if (file == resourcesDir) return@forEach
@@ -948,40 +1030,4 @@ private class FilesMapping : Serializable {
     private fun readObject(stream: ObjectInputStream) {
         mapping = stream.readObject() as HashMap<File, List<File>>
     }
-}
-
-private fun isSkikoForCurrentOS(lib: File): Boolean =
-    lib.name.contains("skiko-awt-runtime-${currentOS.id}-${currentArch.id}") &&
-        lib.name.endsWith(".jar")
-
-private fun unpackSkikoForCurrentOS(
-    sourceJar: File,
-    skikoDir: File,
-    fileOperations: FileSystemOperations,
-): List<File> {
-    val entriesToUnpack =
-        when (currentOS) {
-            OS.MacOS -> setOf("libskiko-macos-${currentArch.id}.dylib")
-            OS.Windows -> setOf("skiko-windows-${currentArch.id}.dll", "icudtl.dat")
-            OS.Linux -> setOf("libskiko-linux-${currentArch.id}.so")
-        }
-
-    // output files: unpacked libs, corresponding .sha256 files, and target jar
-    val outputFiles = ArrayList<File>(entriesToUnpack.size * 2 + 1)
-    val targetJar = skikoDir.resolve(sourceJar.name)
-    outputFiles.add(targetJar)
-
-    fileOperations.clearDirs(skikoDir)
-    transformJar(sourceJar, targetJar) { entry, zin, zout ->
-        // check both entry or entry.sha256, using filename part to handle subdirectory paths
-        val entryFileName = entry.name.substringAfterLast("/").removeSuffix(".sha256")
-        if (entryFileName in entriesToUnpack) {
-            val unpackedFile = skikoDir.resolve(entry.name.substringAfterLast("/"))
-            zin.copyTo(unpackedFile)
-            outputFiles.add(unpackedFile)
-        } else {
-            copyZipEntry(entry, zin, zout)
-        }
-    }
-    return outputFiles
 }

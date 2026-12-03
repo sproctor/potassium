@@ -43,6 +43,7 @@ import com.seanproctor.potassium.tasks.AbstractStripNativeLibsFromJarsTask
 import com.seanproctor.potassium.tasks.AbstractSuggestModulesTask
 import com.seanproctor.potassium.tasks.AbstractUnpackDefaultApplicationResourcesTask
 import org.gradle.api.DefaultTask
+import org.gradle.api.file.Directory
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
@@ -91,7 +92,8 @@ internal class CommonJvmDesktopTasks(
     val checkRuntime: TaskProvider<AbstractCheckNativeDistributionRuntime>,
     val suggestRuntimeModules: TaskProvider<AbstractSuggestModulesTask>,
     val prepareAppResources: TaskProvider<Sync>,
-    val prepareSandboxedAppResources: TaskProvider<Sync>?,
+    val prepareDistributableAppResources: TaskProvider<Sync>,
+    val extractNativeLibs: TaskProvider<AbstractExtractNativeLibsTask>,
     val createRuntimeImage: TaskProvider<AbstractJLinkTask>,
     val patchCaCertificates: TaskProvider<AbstractPatchCaCertificatesTask>?,
 )
@@ -128,8 +130,13 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             }
         }
 
+    // Packaged apps ship their native libraries pre-extracted and load them from the app image
+    // rather than unpacking them from JARs at runtime: they get signed with the app, sandboxed apps
+    // may not load code from elsewhere, and loaders configured to look in one place
+    // (skiko.library.path) find them there. Store builds always do; direct builds unless
+    // nativeDistributions.extractNativeLibs is false.
     val extractNativeLibs =
-        if (app.nativeDistributions.hasStoreFormats) {
+        run {
             val osName =
                 when (currentOS) {
                     OS.Windows -> "windows"
@@ -144,11 +151,12 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
 
             tasks.register<AbstractExtractNativeLibsTask>(
                 taskNameAction = "extract",
-                taskNameObject = "nativeLibsForSandboxing",
+                taskNameObject = "nativeLibs",
             ) {
                 targetOs.set(osName)
                 targetArch.set(archName)
-                outputDir.set(appTmpDir.dir("sandboxing-native-libs"))
+                outputDir.set(appTmpDir.dir("native-libs"))
+                keepInJarsFile.set(appTmpDir.map { it.file("native-libs-kept-in-jars.txt") })
 
                 // Use original JARs (without cleanupNativeLibs transform) so we always
                 // get the native libs for the current arch even if cleanup is also enabled.
@@ -156,8 +164,6 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
                     inputJars.from(runtimeJars)
                 }
             }
-        } else {
-            null
         }
 
     val prepareAppResources =
@@ -175,27 +181,30 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             into(jvmTmpDirForTask())
         }
 
-    // Separate resources task for the sandboxed pipeline, including extracted native libs
-    val prepareSandboxedAppResources =
-        if (extractNativeLibs != null) {
-            tasks.register<Sync>(
-                taskNameAction = "prepare",
-                taskNameObject = "sandboxedAppResources",
-            ) {
-                val appResourcesRootDir = app.nativeDistributions.appResourcesRootDir
-                if (appResourcesRootDir.isPresent) {
-                    from(appResourcesRootDir.dir("common"))
-                    from(appResourcesRootDir.dir(currentOS.id))
-                    from(appResourcesRootDir.dir(targetTarget.id))
+    // Resources of the packaged app: the user's appResources plus the extracted native libs.
+    // `run` keeps using prepareAppResources, which loads natives from the JARs as usual.
+    val prepareDistributableAppResources =
+        tasks.register<Sync>(
+            taskNameAction = "prepare",
+            taskNameObject = "distributableAppResources",
+        ) {
+            val appResourceDirs = appResourceSourceDirs()
+            appResourceDirs.forEach { from(it) }
+
+            dependsOn(extractNativeLibs)
+            // Copied last, so a file of the same name in appResources is reported here rather than
+            // one of the two being shipped (and moved into the runtime) silently. An identical copy
+            // in appResources is fine: it is shipped in place of the extracted one.
+            from(extractNativeLibs.flatMap { it.outputDir }) { spec ->
+                spec.duplicatesStrategy = DuplicatesStrategy.FAIL
+                spec.eachFile { details ->
+                    if (isShippedAsAppResource(details.file, appResourceDirs.map { it.get().asFile })) {
+                        details.exclude()
+                    }
                 }
-
-                dependsOn(extractNativeLibs)
-                from(extractNativeLibs.flatMap { it.outputDir })
-
-                into(jvmTmpDirForTask())
             }
-        } else {
-            null
+
+            into(jvmTmpDirForTask())
         }
 
     val createRuntimeImage =
@@ -210,6 +219,11 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             javaRuntimePropertiesFile.set(checkRuntime.flatMap { it.javaRuntimePropertiesFile })
             destinationDir.set(appTmpDir.dir("runtime"))
         }
+
+    // Natives named like a file of the runtime are not extracted (see AbstractExtractNativeLibsTask).
+    extractNativeLibs.configure {
+        it.runtimeImage.set(createRuntimeImage.flatMap { jlink -> jlink.destinationDir })
+    }
 
     val patchCaCertificates =
         if (!app.nativeDistributions.trustedCertificates.isEmpty) {
@@ -232,7 +246,8 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
         checkRuntime,
         suggestRuntimeModules,
         prepareAppResources,
-        prepareSandboxedAppResources,
+        prepareDistributableAppResources,
+        extractNativeLibs,
         createRuntimeImage,
         patchCaCertificates,
     )
@@ -253,33 +268,31 @@ private fun JvmApplicationContext.configurePackagingTasks(commonTasks: CommonJvm
         }
 
     val hasStoreFormats = app.nativeDistributions.hasStoreFormats
+    val extractForDirect = app.nativeDistributions.extractNativeLibs
     val allEbFormats =
         app.nativeDistributions.currentOsTargetFormats
             .filter { it.backend == PackagingBackend.ELECTRON_BUILDER }
     val nonStoreFormats = allEbFormats.filter { !it.isStoreFormat }
     val storeFormats = allEbFormats.filter { it.isStoreFormat }
 
-    // Strip native libs from JARs for the sandboxed pipeline (store formats only).
+    // Strip the extracted native libs from the JARs so they are not shipped twice.
     val stripNativeLibsFromJars =
-        if (hasStoreFormats) {
-            tasks.register<AbstractStripNativeLibsFromJarsTask>(
-                taskNameAction = "strip",
-                taskNameObject = "nativeLibsFromJars",
-            ) {
-                outputDir.set(appTmpDir.dir("sandboxing-stripped-jars"))
-                if (runProguard != null) {
-                    dependsOn(runProguard)
-                    inputJars.from(project.fileTree(runProguard.flatMap { it.destinationDir }))
-                    mainJarName.set(runProguard.flatMap { it.mainJarBaseName })
-                } else {
-                    useAppRuntimeFiles { (runtimeJars, mainJar) ->
-                        inputJars.from(runtimeJars)
-                        mainJarName.set(mainJar.map { it.asFile.name })
-                    }
+        tasks.register<AbstractStripNativeLibsFromJarsTask>(
+            taskNameAction = "strip",
+            taskNameObject = "nativeLibsFromJars",
+        ) {
+            outputDir.set(appTmpDir.dir("stripped-jars"))
+            keepInJarsFile.set(commonTasks.extractNativeLibs.flatMap { it.keepInJarsFile })
+            if (runProguard != null) {
+                dependsOn(runProguard)
+                inputJars.from(project.fileTree(runProguard.flatMap { it.destinationDir }))
+                mainJarName.set(runProguard.flatMap { it.mainJarBaseName })
+            } else {
+                useAppRuntimeFiles { (runtimeJars, mainJar) ->
+                    inputJars.from(runtimeJars)
+                    mainJarName.set(mainJar.map { it.asFile.name })
                 }
             }
-        } else {
-            null
         }
 
     // === Non-sandboxed pipeline (direct distribution formats: DMG, ZIP, NSIS, etc.) ===
@@ -293,9 +306,16 @@ private fun JvmApplicationContext.configurePackagingTasks(commonTasks: CommonJvm
             configurePackageTask(
                 this,
                 createRuntimeImage = commonTasks.createRuntimeImage,
-                prepareAppResources = commonTasks.prepareAppResources,
+                prepareAppResources =
+                    if (extractForDirect) {
+                        commonTasks.prepareDistributableAppResources
+                    } else {
+                        commonTasks.prepareAppResources
+                    },
                 checkRuntime = commonTasks.checkRuntime,
                 unpackDefaultResources = commonTasks.unpackDefaultResources,
+                extractNativeLibs = commonTasks.extractNativeLibs,
+                stripNativeLibs = if (extractForDirect) stripNativeLibsFromJars else null,
                 runProguard = runProguard,
                 patchCaCertificates = commonTasks.patchCaCertificates,
                 sandboxed = false,
@@ -413,13 +433,12 @@ private fun JvmApplicationContext.configurePackagingTasks(commonTasks: CommonJvm
                     configurePackageTask(
                         this,
                         createRuntimeImage = commonTasks.createRuntimeImage,
-                        prepareAppResources =
-                            commonTasks.prepareSandboxedAppResources
-                                ?: commonTasks.prepareAppResources,
+                        prepareAppResources = commonTasks.prepareDistributableAppResources,
                         checkRuntime = commonTasks.checkRuntime,
                         unpackDefaultResources = commonTasks.unpackDefaultResources,
-                        runProguard = runProguard,
+                        extractNativeLibs = commonTasks.extractNativeLibs,
                         stripNativeLibs = stripNativeLibsFromJars,
+                        runProguard = runProguard,
                         patchCaCertificates = commonTasks.patchCaCertificates,
                         sandboxed = true,
                     )
@@ -670,8 +689,9 @@ private fun JvmApplicationContext.configurePackageTask(
     prepareAppResources: TaskProvider<Sync>? = null,
     checkRuntime: TaskProvider<AbstractCheckNativeDistributionRuntime>? = null,
     unpackDefaultResources: TaskProvider<AbstractUnpackDefaultApplicationResourcesTask>,
-    runProguard: Provider<AbstractProguardTask>? = null,
-    stripNativeLibs: TaskProvider<AbstractStripNativeLibsFromJarsTask>? = null,
+    extractNativeLibs: TaskProvider<AbstractExtractNativeLibsTask>,
+    stripNativeLibs: TaskProvider<AbstractStripNativeLibsFromJarsTask>?,
+    runProguard: TaskProvider<AbstractProguardTask>?,
     patchCaCertificates: TaskProvider<AbstractPatchCaCertificatesTask>? = null,
     sandboxed: Boolean = false,
 ) {
@@ -692,6 +712,7 @@ private fun JvmApplicationContext.configurePackageTask(
         val resourcesDir = packageTask.project.layout.dir(prepareResources.map { it.destinationDir })
         packageTask.appResourcesDir.set(resourcesDir)
     }
+    packageTask.appResourceSourceDirs.from(appResourceSourceDirs())
 
     checkRuntime?.let { checkRuntime ->
         packageTask.dependsOn(checkRuntime)
@@ -725,41 +746,35 @@ private fun JvmApplicationContext.configurePackageTask(
     )
     packageTask.javaHome.set(app.javaHomeProvider)
 
-    when {
-        stripNativeLibs != null -> {
-            packageTask.dependsOn(stripNativeLibs)
-            // Wire through declared output properties only (outputDir, mainJarName)
-            // to avoid serializing task references in the configuration cache.
-            val strippedOutputDir = stripNativeLibs.flatMap { it.outputDir }
-            packageTask.files.from(
-                strippedOutputDir.map { dir ->
-                    dir.asFileTree.matching { it.exclude(AbstractStripNativeLibsFromJarsTask.MAIN_JAR_META_FILE) }
-                },
-            )
-            packageTask.launcherMainJar.set(stripNativeLibs.flatMap { it.mainJarInOutputDir })
-            // Strip task already mangles filenames for deduplication
-            packageTask.mangleJarFilesNames.set(false)
-            if (runProguard != null) {
-                packageTask.packageFromUberJar.set(runProguard.flatMap { it.joinOutputJars })
-            }
-        }
-        runProguard != null -> {
-            packageTask.dependsOn(runProguard)
-            packageTask.files.from(project.fileTree(runProguard.flatMap { it.destinationDir }))
-            packageTask.launcherMainJar.set(runProguard.flatMap { it.mainJarInDestinationDir })
-            packageTask.mangleJarFilesNames.set(false)
-            packageTask.packageFromUberJar.set(runProguard.flatMap { it.joinOutputJars })
-        }
-        else -> {
-            packageTask.useAppRuntimeFiles { (runtimeJars, mainJar) ->
-                files.from(runtimeJars)
-                launcherMainJar.set(mainJar)
-            }
+    if (stripNativeLibs != null) {
+        // The packaged app runs from the stripped JARs (built from ProGuard's output when it runs);
+        // their native libs ship pre-extracted in the app image instead.
+        packageTask.dependsOn(stripNativeLibs)
+        // Wire through declared output properties only (outputDir, mainJarName)
+        // to avoid serializing task references in the configuration cache.
+        val strippedOutputDir = stripNativeLibs.flatMap { it.outputDir }
+        packageTask.files.from(
+            strippedOutputDir.map { dir ->
+                dir.asFileTree.matching { it.exclude(AbstractStripNativeLibsFromJarsTask.MAIN_JAR_META_FILE) }
+            },
+        )
+        packageTask.launcherMainJar.set(stripNativeLibs.flatMap { it.mainJarInOutputDir })
+        // Strip task already mangles filenames for deduplication
+        packageTask.mangleJarFilesNames.set(false)
+        packageTask.extractedNativeLibsDir.set(extractNativeLibs.flatMap { it.outputDir })
+    } else if (runProguard != null) {
+        packageTask.dependsOn(runProguard)
+        packageTask.files.from(project.fileTree(runProguard.flatMap { it.destinationDir }))
+        packageTask.launcherMainJar.set(runProguard.flatMap { it.mainJarInDestinationDir })
+        packageTask.mangleJarFilesNames.set(false)
+    } else {
+        packageTask.useAppRuntimeFiles { (runtimeJars, mainJar) ->
+            files.from(runtimeJars)
+            launcherMainJar.set(mainJar)
         }
     }
 
     packageTask.launcherMainClass.set(app.mainClass)
-    packageTask.sandboxingEnabled.set(sandboxed)
     packageTask.launcherJvmArgs.set(
         provider {
             val appIdArg = "-D$APP_ID=${resolvedAppIdProvider().get()}"
@@ -782,9 +797,21 @@ private fun JvmApplicationContext.configurePackageTask(
             if (splash != null) {
                 args = args + "-splash:\$APPDIR/resources/$splash"
             }
-            if (sandboxed) {
-                val nativeLibPath = if (currentOS == OS.MacOS) "\$APPDIR/../Frameworks" else "\$APPDIR/resources"
-                args = args + sandboxingJvmArgs(nativeLibPath)
+            if (stripNativeLibs != null) {
+                // Where AbstractJPackageTask moves the extracted native libs.
+                val nativeLibPath =
+                    when (currentOS) {
+                        OS.MacOS -> "\$APPDIR/../Frameworks"
+                        OS.Linux -> "\$APPDIR/../runtime/lib"
+                        OS.Windows -> "\$APPDIR/../runtime/bin"
+                    }
+                args =
+                    withNativeLibJvmArgs(
+                        args,
+                        nativeLibPath,
+                        java.io.File.pathSeparator,
+                        javaLibraryPathDefault = javaLibraryPathDefault(currentOS, sandboxed),
+                    )
             }
             args
         },
@@ -1130,20 +1157,51 @@ private fun JvmApplicationContext.configurePackageUberJarForCurrentOS(
 }
 
 /**
- * Builds the list of JVM args needed for sandboxing (loading native libs from the resources directory
- * instead of extracting them at runtime).
- *
- * JNA-specific args are always included: they are harmless if JNA is not on the classpath
- * (the JVM simply ignores unknown system properties).
- *
- * Native libs are extracted flat into [resourcesPath] (no platform subdirectories),
- * so a single directory entry is sufficient for all lookup mechanisms.
+ * What follows the extracted natives in `java.library.path`, or null to leave the property at the
+ * JVM's default. Store builds on Linux and Windows also keep `$APPDIR/resources`, which their
+ * `java.library.path` used to be, for natives shipped as app resources.
  */
-private fun sandboxingJvmArgs(resourcesPath: String): List<String> =
-    listOf(
-        "-Djava.library.path=$resourcesPath",
-        "-Djna.nounpack=true",
-        "-Djna.nosys=true",
-        "-Djna.boot.library.path=$resourcesPath",
-        "-Djna.library.path=$resourcesPath",
+internal fun javaLibraryPathDefault(
+    os: OS,
+    sandboxed: Boolean,
+): List<String>? {
+    val jvmDefault =
+        when (os) {
+            // Contents/Frameworks is not searched by System.loadLibrary.
+            OS.MacOS -> MACOS_DEFAULT_JAVA_LIBRARY_PATH
+            OS.Linux -> LINUX_DEFAULT_JAVA_LIBRARY_PATH
+            // The default includes PATH, which the launcher config cannot express.
+            OS.Windows -> null
+        }
+    return if (sandboxed && os != OS.MacOS) {
+        listOf("\$APPDIR/resources") + jvmDefault.orEmpty()
+    } else {
+        jvmDefault
+    }
+}
+
+/**
+ * Whether the app's own resources already hold [nativeLib] unchanged: a file of the same name and
+ * content in one of [appResourceDirs]. A different file of that name is a clash and fails the build.
+ */
+internal fun isShippedAsAppResource(
+    nativeLib: java.io.File,
+    appResourceDirs: List<java.io.File>,
+): Boolean {
+    val content by lazy { nativeLib.readBytes() }
+    return appResourceDirs.any { dir ->
+        val resource = dir.resolve(nativeLib.name)
+        resource.isFile && resource.length() == nativeLib.length() && resource.readBytes().contentEquals(content)
+    }
+}
+
+/** The app's own `appResources` folders that apply to this build (common, OS, OS and architecture). */
+private fun JvmApplicationContext.appResourceSourceDirs(): List<Provider<Directory>> {
+    val appResourcesRootDir = app.nativeDistributions.appResourcesRootDir
+    if (!appResourcesRootDir.isPresent) return emptyList()
+    return listOf(
+        appResourcesRootDir.dir("common"),
+        appResourcesRootDir.dir(currentOS.id),
+        appResourcesRootDir.dir(targetTarget.id),
     )
+}
