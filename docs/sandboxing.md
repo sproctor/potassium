@@ -55,13 +55,16 @@ Once jpackage has built the app image, the extracted natives are moved out of th
 | Windows | `runtime\bin\` | `$APPDIR/../runtime/bin` |
 | macOS | `Contents/Frameworks/` (Apple convention) | `$APPDIR/../Frameworks` |
 
-On Linux and Windows this is the bundled runtime's own library directory, which `System.loadLibrary` searches before `java.library.path`, so the JVM's default `java.library.path` (system library directories, and `PATH` on Windows) is left as it is. The build fails if a native has the same name as a file of the runtime.
+On Linux and Windows this is the bundled runtime's own library directory, which `System.loadLibrary` searches before `java.library.path`.
+
+If a native has the same name as a file the runtime already has (for example `msvcp140.dll` and `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too), the runtime's copy is kept: it is the one `System.loadLibrary` finds first and the one the JVM has already loaded. An identical copy from the JAR is dropped; a different one stays in the resources directory, with a build warning.
 
 ### 5. Inject Native Library JVM Arguments
 
-The app-image is configured with JVM arguments that point Skiko and JNA at that location (shown for Linux):
+The app-image is configured with JVM arguments that point Skiko, JNA and `java.library.path` at that location. On Linux, `java.library.path` keeps the JVM's default directories after it, so libraries that search `java.library.path` themselves find the natives and system libraries are still found:
 
 ```
+-Djava.library.path=$APPDIR/../runtime/lib:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib
 -Djna.boot.library.path=$APPDIR/../runtime/lib
 -Djna.library.path=$APPDIR/../runtime/lib
 -Djna.nounpack=true
@@ -69,7 +72,9 @@ The app-image is configured with JVM arguments that point Skiko and JNA at that 
 -Dskiko.library.path=$APPDIR/../runtime/lib
 ```
 
-On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` is set as well:
+On Windows the JVM's default `java.library.path` includes `PATH`, which the launcher configuration cannot express, so `java.library.path` is left at its default and only the other properties point at `$APPDIR/../runtime/bin`. A library that searches `java.library.path` itself, rather than through `System.loadLibrary`, then needs the app to set `java.library.path` in `jvmArgs` (Potassium puts `runtime\bin` in front of it), or the [opt-out](#opting-out-direct-builds).
+
+On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` points there:
 
 ```
 -Djava.library.path=$APPDIR/../Frameworks
@@ -90,7 +95,7 @@ On macOS, all `.dylib` files in the app's `Contents/Frameworks/` directory are i
 
 ### Opting Out (Direct Builds)
 
-Natives stripped from their JARs can only be loaded by libraries that look in the places above: `System.loadLibrary`, JNA, Skiko, or a library that honours `java.library.path`. A library that only loads its natives from its own JAR fails at runtime. For such apps, turn extraction off for direct builds:
+Natives stripped from their JARs can only be loaded by libraries that look in the places above: `System.loadLibrary`, JNA, Skiko, or a library that searches `java.library.path` (on Windows only when the app sets `java.library.path`). A library that only loads its natives from its own JAR fails at runtime. For such apps, turn extraction off for direct builds:
 
 ```kotlin
 potassium {

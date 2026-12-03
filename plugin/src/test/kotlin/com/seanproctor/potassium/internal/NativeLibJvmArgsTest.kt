@@ -4,20 +4,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NativeLibJvmArgsTest {
-    private val nativeDir = "\$APPDIR/../Frameworks"
+    private val frameworks = "\$APPDIR/../Frameworks"
+    private val runtimeLib = "\$APPDIR/../runtime/lib"
+    private val runtimeBin = "\$APPDIR/../runtime/bin"
+
+    private fun List<String>.javaLibraryPath() = filter { it.startsWith("-Djava.library.path=") }
 
     @Test
     fun `points every lookup at the extracted natives`() {
         assertEquals(
             listOf(
                 "-Dapp.id=demo",
-                "-Djava.library.path=$nativeDir",
-                "-Djna.boot.library.path=$nativeDir",
-                "-Djna.library.path=$nativeDir",
+                "-Djava.library.path=$frameworks",
+                "-Djna.boot.library.path=$frameworks",
+                "-Djna.library.path=$frameworks",
                 "-Djna.nounpack=true",
                 "-Djna.nosys=true",
             ),
-            withNativeLibJvmArgs(listOf("-Dapp.id=demo"), nativeDir, ":", setJavaLibraryPath = true),
+            withNativeLibJvmArgs(listOf("-Dapp.id=demo"), frameworks, ":", javaLibraryPathDefault = emptyList()),
         )
     }
 
@@ -26,56 +30,53 @@ class NativeLibJvmArgsTest {
         val args =
             withNativeLibJvmArgs(
                 listOf("-Djava.library.path=\$APPDIR/vendor", "-Xmx1g"),
-                nativeDir,
+                runtimeBin,
                 ";",
-                setJavaLibraryPath = true,
+                javaLibraryPathDefault = null,
             )
         assertEquals(listOf("-Xmx1g"), args.filter { !it.startsWith("-Djava.library.path=") && !it.contains("jna") })
-        assertEquals(
-            listOf("-Djava.library.path=$nativeDir;\$APPDIR/vendor"),
-            args.filter { it.startsWith("-Djava.library.path=") },
-        )
+        assertEquals(listOf("-Djava.library.path=$runtimeBin;\$APPDIR/vendor"), args.javaLibraryPath())
     }
 
     @Test
     fun `does not repeat a path the app already sets`() {
         val args =
-            withNativeLibJvmArgs(listOf("-Djava.library.path=$nativeDir"), nativeDir, ":", setJavaLibraryPath = true)
-        assertEquals(
-            listOf("-Djava.library.path=$nativeDir"),
-            args.filter { it.startsWith("-Djava.library.path=") },
-        )
+            withNativeLibJvmArgs(
+                listOf("-Djava.library.path=$frameworks"),
+                frameworks,
+                ":",
+                javaLibraryPathDefault = emptyList(),
+            )
+        assertEquals(listOf("-Djava.library.path=$frameworks"), args.javaLibraryPath())
     }
 
     @Test
     fun `the app's own jna switches win`() {
-        val args = withNativeLibJvmArgs(listOf("-Djna.nosys=false"), nativeDir, ":", setJavaLibraryPath = false)
+        val args = withNativeLibJvmArgs(listOf("-Djna.nosys=false"), runtimeLib, ":", javaLibraryPathDefault = null)
         assertEquals(listOf("-Djna.nosys=false"), args.filter { it.startsWith("-Djna.nosys=") })
         assertEquals(listOf("-Djna.nounpack=true"), args.filter { it.startsWith("-Djna.nounpack=") })
     }
 
     @Test
-    fun `leaves java library path to the JVM when the natives are in the runtime`() {
-        val runtimeLib = "\$APPDIR/../runtime/lib"
+    fun `keeps the JVM's default directories after the extracted natives on Linux`() {
+        val args =
+            withNativeLibJvmArgs(emptyList(), runtimeLib, ":", javaLibraryPathDefault = LINUX_DEFAULT_JAVA_LIBRARY_PATH)
+        assertEquals(
+            listOf("-Djava.library.path=$runtimeLib:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib"),
+            args.javaLibraryPath(),
+        )
+    }
+
+    @Test
+    fun `leaves java library path unset when its default cannot be written down`() {
         assertEquals(
             listOf(
-                "-Djna.boot.library.path=$runtimeLib",
-                "-Djna.library.path=$runtimeLib",
+                "-Djna.boot.library.path=$runtimeBin",
+                "-Djna.library.path=$runtimeBin",
                 "-Djna.nounpack=true",
                 "-Djna.nosys=true",
             ),
-            withNativeLibJvmArgs(emptyList(), runtimeLib, ":", setJavaLibraryPath = false),
-        )
-        val withAppPath =
-            withNativeLibJvmArgs(
-                listOf("-Djava.library.path=\$APPDIR/resources"),
-                runtimeLib,
-                ":",
-                setJavaLibraryPath = false,
-            )
-        assertEquals(
-            listOf("-Djava.library.path=\$APPDIR/resources"),
-            withAppPath.filter { it.startsWith("-Djava.library.path=") },
+            withNativeLibJvmArgs(emptyList(), runtimeBin, ";", javaLibraryPathDefault = null),
         )
     }
 }

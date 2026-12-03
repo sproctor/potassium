@@ -795,7 +795,14 @@ private fun JvmApplicationContext.configurePackageTask(
                         args,
                         nativeLibPath,
                         java.io.File.pathSeparator,
-                        setJavaLibraryPath = currentOS == OS.MacOS,
+                        javaLibraryPathDefault =
+                            when (currentOS) {
+                                // Contents/Frameworks is not searched by System.loadLibrary.
+                                OS.MacOS -> emptyList()
+                                OS.Linux -> LINUX_DEFAULT_JAVA_LIBRARY_PATH
+                                // The default includes PATH, which the launcher config cannot express.
+                                OS.Windows -> null
+                            },
                     )
             }
             args

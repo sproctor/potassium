@@ -50,7 +50,6 @@ import com.seanproctor.potassium.internal.utils.notNullProperty
 import com.seanproctor.potassium.internal.utils.nullableProperty
 import com.seanproctor.potassium.internal.utils.stacktraceToString
 import com.seanproctor.potassium.internal.validation.validate
-import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
@@ -637,8 +636,13 @@ abstract class AbstractJPackageTask
          * Linux and Windows: moves the extracted native libs from `app/resources` into the bundled
          * runtime's library directory (`lib/runtime/lib`, `runtime\bin`). `System.loadLibrary`
          * searches that directory (`sun.boot.library.path`) before `java.library.path`, so the
-         * packaged app finds them without overriding `java.library.path`, whose default (system
-         * library directories, and `PATH` on Windows) it keeps.
+         * packaged app finds them there.
+         *
+         * A native named like a file the runtime already has (e.g. `msvcp140.dll` or
+         * `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too) keeps the
+         * runtime's copy: that is the one `System.loadLibrary` found first before, and the one the
+         * JVM process has loaded already. An identical copy is dropped; a different one stays in
+         * `app/resources`, with a warning.
          */
         private fun moveNativeLibsToRuntimeIfNeeded() {
             if (currentOS == OS.MacOS || targetFormat != TargetFormat.JpackageImage) return
@@ -657,18 +661,31 @@ abstract class AbstractJPackageTask
                 } else {
                     imageDir.resolve("lib/app/resources") to imageDir.resolve("lib/runtime/lib")
                 }
+            var moved = 0
             for (lib in nativeLibs) {
+                val source = resourcesDir.resolve(lib.name)
                 val target = runtimeLibDir.resolve(lib.name)
-                if (target.exists()) {
-                    throw GradleException(
-                        "Native library '${lib.name}' from a dependency JAR has the same name as a file " +
-                            "of the Java runtime ($target). Set potassium { extractNativeLibs = false } " +
-                            "to leave native libraries in their JARs.",
-                    )
+                when {
+                    !target.exists() -> {
+                        Files.move(source.toPath(), target.toPath())
+                        moved++
+                    }
+                    source.readBytes().contentEquals(target.readBytes()) -> {
+                        logger.info("Native libs: '{}' is identical to the Java runtime's copy; dropped", lib.name)
+                        Files.delete(source.toPath())
+                    }
+                    else ->
+                        logger.warn(
+                            "Native libs: '{}' from a dependency JAR differs from the Java runtime's {}. " +
+                                "The runtime's copy is the one System.loadLibrary finds; the JAR's copy " +
+                                "stays in {}.",
+                            lib.name,
+                            target,
+                            resourcesDir,
+                        )
                 }
-                Files.move(resourcesDir.resolve(lib.name).toPath(), target.toPath())
             }
-            logger.info("Native libs: moved {} file(s) to {}", nativeLibs.size, runtimeLibDir)
+            logger.info("Native libs: moved {} file(s) to {}", moved, runtimeLibDir)
         }
 
         @Suppress("NestedBlockDepth")
