@@ -288,6 +288,36 @@ class PotassiumUpdaterDifferentialTest {
     }
 
     @Test
+    fun `only the downloaded file is installed as the downloaded version`() {
+        // The version is recorded in the update marker and in a failed install's record, so a
+        // file from anywhere else must not be labelled with it.
+        val updater = newUpdater(tempFolder.newFolder())
+        assertNull("nothing downloaded yet", updater.versionOf(tempFolder.newFile("other.deb")))
+
+        val file = download(updater)
+
+        assertEquals("2.0.0", updater.versionOf(file))
+        assertNull(updater.versionOf(tempFolder.newFile("own.deb")))
+    }
+
+    @Test
+    fun `a failed download forgets the earlier one`() {
+        val updater = newUpdater(tempFolder.newFolder())
+        val file = download(updater)
+        val hostile =
+            UpdateInfo(
+                version = "3.0.0",
+                releaseDate = "",
+                files = emptyList(),
+                currentFile =
+                    UpdateFile(url = "$serverBaseUrl/x.zip", sha512 = "", size = 1, fileName = "../x"),
+            )
+        assertThrows(ParseException::class.java) { runBlocking { updater.downloadUpdate(hostile).toList() } }
+
+        assertNull(updater.versionOf(file))
+    }
+
+    @Test
     fun `an artifact name that is not a plain file name is rejected`() {
         // `fileName` comes from the manifest's url field, which is remote input; a traversal
         // component would resolve the download outside its staging directory.
