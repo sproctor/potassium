@@ -41,7 +41,7 @@ After extraction, the plugin rewrites JARs without the native library entries (a
 
 ### 3. Prepare App Resources
 
-A `Sync` task merges the user's `appResources` with the extracted native libraries into the resources directory of the app-image. A file in `appResources` with the same name as an extracted native fails the build, since only one of them could be shipped. (`run` keeps loading natives from the JARs and uses `prepareAppResources`.)
+A `Sync` task merges the user's `appResources` with the extracted native libraries into the resources directory of the app-image. If `appResources` already holds a native with identical content, that copy is shipped in place of the extracted one; a different file of the same name fails the build, since only one of them could be shipped (remove it from `appResources`, or [opt out](#opting-out-direct-builds)). (`run` keeps loading natives from the JARs and uses `prepareAppResources`.)
 
 **Task:** `prepareDistributableAppResources`
 

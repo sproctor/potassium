@@ -188,17 +188,29 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             taskNameObject = "distributableAppResources",
         ) {
             val appResourcesRootDir = app.nativeDistributions.appResourcesRootDir
-            if (appResourcesRootDir.isPresent) {
-                from(appResourcesRootDir.dir("common"))
-                from(appResourcesRootDir.dir(currentOS.id))
-                from(appResourcesRootDir.dir(targetTarget.id))
-            }
+            val appResourceDirs =
+                if (appResourcesRootDir.isPresent) {
+                    listOf(
+                        appResourcesRootDir.dir("common"),
+                        appResourcesRootDir.dir(currentOS.id),
+                        appResourcesRootDir.dir(targetTarget.id),
+                    )
+                } else {
+                    emptyList()
+                }
+            appResourceDirs.forEach { from(it) }
 
             dependsOn(extractNativeLibs)
             // Copied last, so a file of the same name in appResources is reported here rather than
-            // one of the two being shipped (and moved into the runtime) silently.
-            from(extractNativeLibs.flatMap { it.outputDir }) {
-                it.duplicatesStrategy = DuplicatesStrategy.FAIL
+            // one of the two being shipped (and moved into the runtime) silently. An identical copy
+            // in appResources is fine: it is shipped in place of the extracted one.
+            from(extractNativeLibs.flatMap { it.outputDir }) { spec ->
+                spec.duplicatesStrategy = DuplicatesStrategy.FAIL
+                spec.eachFile { details ->
+                    if (isShippedAsAppResource(details.file, appResourceDirs.map { it.get().asFile })) {
+                        details.exclude()
+                    }
+                }
             }
 
             into(jvmTmpDirForTask())
@@ -1173,5 +1185,20 @@ internal fun javaLibraryPathDefault(
         listOf("\$APPDIR/resources") + jvmDefault.orEmpty()
     } else {
         jvmDefault
+    }
+}
+
+/**
+ * Whether the app's own resources already hold [nativeLib] unchanged: a file of the same name and
+ * content in one of [appResourceDirs]. A different file of that name is a clash and fails the build.
+ */
+internal fun isShippedAsAppResource(
+    nativeLib: java.io.File,
+    appResourceDirs: List<java.io.File>,
+): Boolean {
+    val content by lazy { nativeLib.readBytes() }
+    return appResourceDirs.any { dir ->
+        val resource = dir.resolve(nativeLib.name)
+        resource.isFile && resource.length() == nativeLib.length() && resource.readBytes().contentEquals(content)
     }
 }
