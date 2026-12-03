@@ -41,7 +41,7 @@ After extraction, the plugin rewrites JARs without the native library entries (a
 
 ### 3. Prepare App Resources
 
-A `Sync` task merges the user's `appResources` with the extracted native libraries into the resources directory of the app-image. (`run` keeps loading natives from the JARs and uses `prepareAppResources`.)
+A `Sync` task merges the user's `appResources` with the extracted native libraries into the resources directory of the app-image. A file in `appResources` with the same name as an extracted native fails the build, since only one of them could be shipped. (`run` keeps loading natives from the JARs and uses `prepareAppResources`.)
 
 **Task:** `prepareDistributableAppResources`
 
@@ -72,7 +72,9 @@ The app-image is configured with JVM arguments that point Skiko, JNA and `java.l
 -Dskiko.library.path=$APPDIR/../runtime/lib
 ```
 
-On Windows the JVM's default `java.library.path` includes `PATH`, which the launcher configuration cannot express, so `java.library.path` is left at its default and only the other properties point at `$APPDIR/../runtime/bin`. A library that searches `java.library.path` itself, rather than through `System.loadLibrary`, then needs the app to set `java.library.path` in `jvmArgs` (Potassium puts `runtime\bin` in front of it), or the [opt-out](#opting-out-direct-builds).
+On Windows the JVM's default `java.library.path` includes `PATH`, which the launcher configuration cannot express, so in direct builds `java.library.path` is left at its default and only the other properties point at `$APPDIR/../runtime/bin`. A library that searches `java.library.path` itself, rather than through `System.loadLibrary`, then needs the app to set `java.library.path` in `jvmArgs` (Potassium puts `runtime\bin` in front of it), or the [opt-out](#opting-out-direct-builds).
+
+Store builds (AppX, Flatpak) on Windows and Linux also keep `$APPDIR/resources`, which their `java.library.path` used to be, so natives shipped as app resources are still found: on Windows `java.library.path` is `$APPDIR/../runtime/bin;$APPDIR/resources`, and on Linux `$APPDIR/resources` comes before the JVM's default directories.
 
 On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` points there, followed by the JVM's default directories except `~/Library/Java/Extensions`:
 
@@ -95,7 +97,7 @@ On macOS, all `.dylib` files in the app's `Contents/Frameworks/` directory are i
 
 ### Opting Out (Direct Builds)
 
-Natives stripped from their JARs can only be loaded by libraries that look in the places above: `System.loadLibrary`, JNA, Skiko, or a library that searches `java.library.path` (on Windows only when the app sets `java.library.path`). A library that only loads its natives from its own JAR fails at runtime. For such apps, turn extraction off for direct builds:
+Natives stripped from their JARs can only be loaded by libraries that look in the places above: `System.loadLibrary`, JNA, Skiko, or a library that searches `java.library.path` (on Windows, only in store builds or when the app sets `java.library.path`). A library that only loads its natives from its own JAR fails at runtime. For such apps, turn extraction off for direct builds:
 
 ```kotlin
 potassium {

@@ -195,7 +195,11 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             }
 
             dependsOn(extractNativeLibs)
-            from(extractNativeLibs.flatMap { it.outputDir })
+            // Copied last, so a file of the same name in appResources is reported here rather than
+            // one of the two being shipped (and moved into the runtime) silently.
+            from(extractNativeLibs.flatMap { it.outputDir }) {
+                it.duplicatesStrategy = DuplicatesStrategy.FAIL
+            }
 
             into(jvmTmpDirForTask())
         }
@@ -802,14 +806,7 @@ private fun JvmApplicationContext.configurePackageTask(
                         args,
                         nativeLibPath,
                         java.io.File.pathSeparator,
-                        javaLibraryPathDefault =
-                            when (currentOS) {
-                                // Contents/Frameworks is not searched by System.loadLibrary.
-                                OS.MacOS -> MACOS_DEFAULT_JAVA_LIBRARY_PATH
-                                OS.Linux -> LINUX_DEFAULT_JAVA_LIBRARY_PATH
-                                // The default includes PATH, which the launcher config cannot express.
-                                OS.Windows -> null
-                            },
+                        javaLibraryPathDefault = javaLibraryPathDefault(currentOS, sandboxed),
                     )
             }
             args
@@ -1152,5 +1149,29 @@ private fun JvmApplicationContext.configurePackageUberJarForCurrentOS(
 
     jar.doLast {
         jar.logger.lifecycle("The jar is written to ${jar.archiveFile.ioFile.canonicalPath}")
+    }
+}
+
+/**
+ * What follows the extracted natives in `java.library.path`, or null to leave the property at the
+ * JVM's default. Store builds on Linux and Windows also keep `$APPDIR/resources`, which their
+ * `java.library.path` used to be, for natives shipped as app resources.
+ */
+internal fun javaLibraryPathDefault(
+    os: OS,
+    sandboxed: Boolean,
+): List<String>? {
+    val jvmDefault =
+        when (os) {
+            // Contents/Frameworks is not searched by System.loadLibrary.
+            OS.MacOS -> MACOS_DEFAULT_JAVA_LIBRARY_PATH
+            OS.Linux -> LINUX_DEFAULT_JAVA_LIBRARY_PATH
+            // The default includes PATH, which the launcher config cannot express.
+            OS.Windows -> null
+        }
+    return if (sandboxed && os != OS.MacOS) {
+        listOf("\$APPDIR/resources") + jvmDefault.orEmpty()
+    } else {
+        jvmDefault
     }
 }

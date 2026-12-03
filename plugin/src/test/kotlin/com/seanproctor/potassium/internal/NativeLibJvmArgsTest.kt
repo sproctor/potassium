@@ -1,5 +1,6 @@
 package com.seanproctor.potassium.internal
 
+import com.seanproctor.potassium.internal.utils.OS
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -91,5 +92,32 @@ class NativeLibJvmArgsTest {
             ),
             args.javaLibraryPath(),
         )
+    }
+
+    @Test
+    fun `store builds on Windows keep the resources directory and leave out PATH`() {
+        val args =
+            withNativeLibJvmArgs(emptyList(), runtimeBin, ";", javaLibraryPathDefault(OS.Windows, sandboxed = true))
+        assertEquals(listOf("-Djava.library.path=$runtimeBin;\$APPDIR/resources"), args.javaLibraryPath())
+    }
+
+    @Test
+    fun `direct builds on Windows leave java library path unset`() {
+        assertEquals(null, javaLibraryPathDefault(OS.Windows, sandboxed = false))
+    }
+
+    @Test
+    fun `store builds on Linux keep the resources directory before the JVM defaults`() {
+        assertEquals(
+            listOf("\$APPDIR/resources") + LINUX_DEFAULT_JAVA_LIBRARY_PATH,
+            javaLibraryPathDefault(OS.Linux, sandboxed = true),
+        )
+        assertEquals(LINUX_DEFAULT_JAVA_LIBRARY_PATH, javaLibraryPathDefault(OS.Linux, sandboxed = false))
+    }
+
+    @Test
+    fun `macOS builds use the JVM defaults whether sandboxed or not`() {
+        assertEquals(MACOS_DEFAULT_JAVA_LIBRARY_PATH, javaLibraryPathDefault(OS.MacOS, sandboxed = true))
+        assertEquals(MACOS_DEFAULT_JAVA_LIBRARY_PATH, javaLibraryPathDefault(OS.MacOS, sandboxed = false))
     }
 }
