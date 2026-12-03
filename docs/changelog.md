@@ -7,6 +7,10 @@
 - **Failed deb/rpm updates are reported instead of passing silently** (potassium-updater) — the detached script that installs a deb or rpm update discarded the output of `pkexec dpkg -i` / `pkexec rpm -U`, ignored its exit status and relaunched the app, so a failed install looked like an update that did nothing. One cause was a `sudo apt upgrade` waiting at its prompt elsewhere, which holds the dpkg lock and makes dpkg exit at once. The installer's output now goes to `potassium-install.log` in the app data directory. When it exits non-zero, the script records the attempted version and exit status, still relaunching the app, and the new `consumeInstallFailure()` returns them with the end of the output so the app can tell the user why it is still on the old version. The script also removes the package's download directory once empty, when the updater created it. See [Auto Update → Failed Installs](auto-update.md#failed-installs).
 - **The update marker no longer names a version the installed file may not hold** (potassium-updater) — `installAndRestart()` / `installAndQuit()` recorded the version of the last download *started*, whichever file they were given, so after a failed download, or with an installer the app got some other way, `consumeUpdateEvent()` could report the wrong version. The version is now recorded only when installing the file `downloadUpdate()` delivered.
 
+### Changes
+
+- **electron-builder 26.18.1** — the latest v26 release (was 26.17.0). Its fixes are to features Potassium builds don't use (asar, pnpm, snap, Squirrel.Windows, GitLab publishing, NSIS `useZip`) or to electron-updater, so packages should come out the same. The 27.0.0 alphas are not adopted yet: they still add breaking changes, among them requiring a Windows `publisherName` to be a distinguished name (Potassium falls back to the bare `vendor`) and building MSIs with WiX 3.
+
 ## v0.7.1
 
 **Released: 2026-10-02**
