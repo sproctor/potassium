@@ -32,7 +32,9 @@ import java.util.zip.ZipOutputStream
  *
  * Since [AbstractExtractNativeLibsTask] already extracts native libs into the app resources
  * directory, keeping them inside the JARs would cause duplication in the final package.
- * This task rewrites JARs without native lib entries (.dylib, .jnilib, .so, .dll).
+ * This task rewrites JARs without native lib entries (.dylib, .jnilib, .so, .dll), and Skiko's
+ * JAR without its ICU data file, which is extracted along with its DLL on Windows and unused
+ * elsewhere.
  *
  * Output JARs use content-hash-mangled filenames to avoid collisions when multiple
  * input JARs share the same simple name (common in multi-module projects).
@@ -86,14 +88,18 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
                 continue
             }
 
-            // Quick check: does this JAR contain any native libs?
+            // Quick check: does this JAR contain any native libs (and is it Skiko's)?
             var hasNativeLibs = false
+            var hasSkikoNative = false
             ZipInputStream(BufferedInputStream(file.inputStream())).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
                         hasNativeLibs = true
-                        break
+                        if (isSkikoNativeFileName(entry.name.substringAfterLast('/'))) {
+                            hasSkikoNative = true
+                            break
+                        }
                     }
                     entry = zis.nextEntry
                 }
@@ -109,7 +115,13 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { zos ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
+                        val strip =
+                            !entry.isDirectory &&
+                                (
+                                    NativeLibArchDetector.isNativeLib(entry.name) ||
+                                        (hasSkikoNative && isSkikoDataFile(entry.name))
+                                )
+                        if (strip) {
                             logger.lifecycle(
                                 "Native libs: stripped '{}' from {}",
                                 entry.name,

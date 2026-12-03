@@ -159,6 +159,16 @@ potassium {
 }
 ```
 
+### Native Library Extraction
+
+Packaged apps ship the target's native libraries pre-extracted next to the bundled runtime and stripped from their JARs (see [Sandboxing → Native Libraries](sandboxing.md#native-libraries-all-builds)). If a library can only load its natives from its own JAR, turn this off for direct builds; store builds always extract.
+
+```kotlin
+potassium {
+    extractNativeLibs = false
+}
+```
+
 ### AOT Cache (JDK 25+)
 
 Generates an ahead-of-time compilation cache for faster startup:
@@ -364,7 +374,7 @@ potassium {
     appName, packageName, packageVersion, description, vendor, copyright, homepage
     licenseFile, appResourcesRootDir, outputBaseDir
     modules(...), includeAllModules
-    cleanupNativeLibs, enableAotCache, splashImage
+    cleanupNativeLibs, extractNativeLibs, enableAotCache, splashImage
     aotCache { enabled, compatibility, extraTrainingJvmArgs }
     compressionLevel, artifactName
     protocol(name, vararg schemes)

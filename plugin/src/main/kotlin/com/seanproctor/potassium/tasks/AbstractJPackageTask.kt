@@ -50,6 +50,7 @@ import com.seanproctor.potassium.internal.utils.notNullProperty
 import com.seanproctor.potassium.internal.utils.nullableProperty
 import com.seanproctor.potassium.internal.utils.stacktraceToString
 import com.seanproctor.potassium.internal.validation.validate
+import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
@@ -358,6 +359,17 @@ abstract class AbstractJPackageTask
         @get:Internal
         val appResourcesDir: DirectoryProperty = objects.directoryProperty()
 
+        /**
+         * Native libraries extracted from the dependency JARs (and stripped from them), or absent
+         * when the app unpacks natives from its JARs at runtime. They reach the image through
+         * [appResourcesDir]; after jpackage runs they are moved to where the app loads them from:
+         * the runtime's own library directory on Linux and Windows, `Contents/Frameworks` on macOS.
+         */
+        @get:InputDirectory
+        @get:Optional
+        @get:PathSensitive(PathSensitivity.RELATIVE)
+        val extractedNativeLibsDir: DirectoryProperty = objects.directoryProperty()
+
         @get:Internal
         private val libsMappingFile: Provider<RegularFile> =
             workingDir.map {
@@ -405,10 +417,17 @@ abstract class AbstractJPackageTask
                 launcherJvmArgs.orNull?.forEach {
                     javaOption(it)
                 }
-                // Native libs, Skiko's among them, are extracted into the app resources at build time
-                // (moved to Contents/Frameworks on macOS); Skiko loads only from this path when set.
-                val skikoPath = if (currentOS == OS.MacOS) appDir("..", "Frameworks") else appDir("resources")
-                javaOption("-D$SKIKO_LIBRARY_PATH=$skikoPath")
+                // Skiko loads only from this path when set, so it is set only when its native was
+                // extracted at build time; otherwise Skiko unpacks it from its JAR as under `run`.
+                if (extractedNativeLibsDir.isPresent) {
+                    val skikoPath =
+                        when (currentOS) {
+                            OS.MacOS -> appDir("..", "Frameworks")
+                            OS.Linux -> appDir("..", "runtime", "lib")
+                            OS.Windows -> appDir("..", "runtime", "bin")
+                        }
+                    javaOption("-D$SKIKO_LIBRARY_PATH=$skikoPath")
+                }
                 if (currentOS == OS.MacOS) {
                     macDockName.orNull?.let { dockName ->
                         javaOption("-Xdock:name=$dockName")
@@ -603,6 +622,7 @@ abstract class AbstractJPackageTask
 
         override fun checkResult(result: ExecResult) {
             super.checkResult(result)
+            moveNativeLibsToRuntimeIfNeeded()
             modifyRuntimeOnMacOsIfNeeded()
             // Linux only: shrink the jpackage launcher's serialized classpath so the parent
             // process's single pipe read cannot short-read (JDK-8380085).
@@ -611,6 +631,44 @@ abstract class AbstractJPackageTask
             }
             val outputFile = findOutputFileOrDir(destinationDir.ioFile, targetFormat)
             logger.lifecycle("The distribution is written to ${outputFile.canonicalPath}")
+        }
+
+        /**
+         * Linux and Windows: moves the extracted native libs from `app/resources` into the bundled
+         * runtime's library directory (`lib/runtime/lib`, `runtime\bin`). `System.loadLibrary`
+         * searches that directory (`sun.boot.library.path`) before `java.library.path`, so the
+         * packaged app finds them without overriding `java.library.path`, whose default (system
+         * library directories, and `PATH` on Windows) it keeps.
+         */
+        private fun moveNativeLibsToRuntimeIfNeeded() {
+            if (currentOS == OS.MacOS || targetFormat != TargetFormat.JpackageImage) return
+            val nativeLibs =
+                extractedNativeLibsDir.ioFileOrNull
+                    ?.listFiles()
+                    ?.filter { it.isFile }
+                    .orEmpty()
+            if (nativeLibs.isEmpty()) return
+            val imageDir =
+                PathingJarClasspath.resolveLinuxAppImageDir(destinationDir.ioFile, packageName.get())
+                    ?: error("Cannot find the app image in ${destinationDir.ioFile}")
+            val (resourcesDir, runtimeLibDir) =
+                if (currentOS == OS.Windows) {
+                    imageDir.resolve("app/resources") to imageDir.resolve("runtime/bin")
+                } else {
+                    imageDir.resolve("lib/app/resources") to imageDir.resolve("lib/runtime/lib")
+                }
+            for (lib in nativeLibs) {
+                val target = runtimeLibDir.resolve(lib.name)
+                if (target.exists()) {
+                    throw GradleException(
+                        "Native library '${lib.name}' from a dependency JAR has the same name as a file " +
+                            "of the Java runtime ($target). Set potassium { extractNativeLibs = false } " +
+                            "to leave native libraries in their JARs.",
+                    )
+                }
+                Files.move(resourcesDir.resolve(lib.name).toPath(), target.toPath())
+            }
+            logger.info("Native libs: moved {} file(s) to {}", nativeLibs.size, runtimeLibDir)
         }
 
         @Suppress("NestedBlockDepth")
@@ -656,7 +714,9 @@ abstract class AbstractJPackageTask
                 }
             }
 
-            moveNativeLibsToFrameworks(appDir, macSigner, appEntitlementsFile)
+            if (extractedNativeLibsDir.isPresent) {
+                moveNativeLibsToFrameworks(appDir, macSigner, appEntitlementsFile)
+            }
 
             // Generate and embed launch agent plists before signing
             val launchAgentDefs = macLaunchAgents.get()

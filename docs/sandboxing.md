@@ -23,19 +23,19 @@ Both pipelines run in the same `./gradlew packageDistributionForCurrentOS` invoc
 
 ## Native Libraries (All Builds)
 
-Every packaged app, direct and store alike, ships its native libraries pre-extracted and loads them from the app image instead of unpacking them from JARs at runtime. Natives unpacked at runtime are not covered by the app's signature, sandboxed apps cannot load them at all, and Skiko loads only from `skiko.library.path` once it is set.
+Packaged apps ship their native libraries pre-extracted and load them from the app image instead of unpacking them from JARs at runtime. Natives unpacked at runtime are not covered by the app's signature, sandboxed apps cannot load them at all, and Skiko loads only from `skiko.library.path` once it is set. Store builds always do this; direct builds do it unless you [opt out](#opting-out-direct-builds).
 
 ### 1. Extract Native Libraries from JARs
 
-The plugin scans every dependency JAR, whatever it is called, for `.dylib`, `.jnilib`, `.so`, and `.dll` files and extracts those built for the target OS and architecture (detected from the entry's path or its binary header). On macOS they end up in the app's `Contents/Frameworks/` directory (Apple convention); on other platforms in the app's `resources/` directory. On Windows, Skiko's `icudtl.dat` is extracted next to its DLL.
+The plugin scans every dependency JAR, whatever it is called, for `.dylib`, `.jnilib`, `.so`, and `.dll` files and extracts those built for the target OS and architecture (detected from the entry's path or its binary header). On Windows, Skiko's `icudtl.dat` is extracted from Skiko's JAR along with its DLL.
 
-If Skiko is on the runtime classpath but no Skiko native for the target is found, the build fails rather than producing an app that cannot start.
+Natives are extracted flat, into one directory. If two JARs contain a native of the same file name with different content, the build fails, since only one copy could ship; identical copies are fine. If Skiko is on the runtime classpath but no Skiko native for the target is found, the build fails rather than producing an app that cannot start.
 
 **Task:** `extractNativeLibs`
 
 ### 2. Strip Native Libraries from JARs
 
-After extraction, the plugin rewrites JARs without the native library entries to avoid duplication in the final package.
+After extraction, the plugin rewrites JARs without the native library entries (and Skiko's JAR without `icudtl.dat`) to avoid duplication in the final package.
 
 **Task:** `stripNativeLibsFromJars`
 
@@ -45,11 +45,32 @@ A `Sync` task merges the user's `appResources` with the extracted native librari
 
 **Task:** `prepareDistributableAppResources`
 
-### 4. Inject Native Library JVM Arguments
+### 4. Move Them Next to the Runtime
 
-The app-image is configured with JVM arguments that redirect native library loading to the pre-extracted location. On macOS, the path points to `Contents/Frameworks/` (`$APPDIR/../Frameworks`); on other platforms it points to `$APPDIR/resources`:
+Once jpackage has built the app image, the extracted natives are moved out of the resources directory:
 
-**macOS:**
+| Platform | Location | Path in the launcher config |
+|----------|----------|-----------------------------|
+| Linux | `lib/runtime/lib/` | `$APPDIR/../runtime/lib` |
+| Windows | `runtime\bin\` | `$APPDIR/../runtime/bin` |
+| macOS | `Contents/Frameworks/` (Apple convention) | `$APPDIR/../Frameworks` |
+
+On Linux and Windows this is the bundled runtime's own library directory, which `System.loadLibrary` searches before `java.library.path`, so the JVM's default `java.library.path` (system library directories, and `PATH` on Windows) is left as it is. The build fails if a native has the same name as a file of the runtime.
+
+### 5. Inject Native Library JVM Arguments
+
+The app-image is configured with JVM arguments that point Skiko and JNA at that location (shown for Linux):
+
+```
+-Djna.boot.library.path=$APPDIR/../runtime/lib
+-Djna.library.path=$APPDIR/../runtime/lib
+-Djna.nounpack=true
+-Djna.nosys=true
+-Dskiko.library.path=$APPDIR/../runtime/lib
+```
+
+On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` is set as well:
+
 ```
 -Djava.library.path=$APPDIR/../Frameworks
 -Djna.boot.library.path=$APPDIR/../Frameworks
@@ -59,23 +80,25 @@ The app-image is configured with JVM arguments that redirect native library load
 -Dskiko.library.path=$APPDIR/../Frameworks
 ```
 
-**Windows / Linux:**
-```
--Djava.library.path=$APPDIR/resources
--Djna.boot.library.path=$APPDIR/resources
--Djna.library.path=$APPDIR/resources
--Djna.nounpack=true
--Djna.nosys=true
--Dskiko.library.path=$APPDIR/resources
-```
-
 If your `jvmArgs` set `java.library.path`, `jna.boot.library.path` or `jna.library.path` themselves, your entries are kept after the extracted directory; if they set `jna.nounpack` or `jna.nosys`, your value is used.
 
 Libraries whose files are not recognised as native libraries (for example versioned `.so.N` files) stay in their JARs and load as before.
 
-### 5. Sign Native Libraries (macOS)
+### 6. Sign Native Libraries (macOS)
 
 On macOS, all `.dylib` files in the app's `Contents/Frameworks/` directory are individually code-signed so they pass Gatekeeper checks.
+
+### Opting Out (Direct Builds)
+
+Natives stripped from their JARs can only be loaded by libraries that look in the places above: `System.loadLibrary`, JNA, Skiko, or a library that honours `java.library.path`. A library that only loads its natives from its own JAR fails at runtime. For such apps, turn extraction off for direct builds:
+
+```kotlin
+potassium {
+    extractNativeLibs = false
+}
+```
+
+Natives then stay in their JARs and each library unpacks them at runtime, as under `run` (Skiko into `~/.skiko`). Store builds (PKG, AppX, Flatpak) still extract, since sandboxed apps cannot load natives unpacked at runtime.
 
 ## What the Sandboxed Pipeline Adds
 

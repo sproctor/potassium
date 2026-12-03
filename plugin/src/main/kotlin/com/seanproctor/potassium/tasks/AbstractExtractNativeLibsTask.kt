@@ -62,28 +62,39 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         val expectedOs = mapOs(targetOs.get()) ?: return
         val expectedArch = mapArch(targetArch.get()) ?: return
 
-        val extractedFiles = mutableSetOf<String>()
+        // File name -> JAR it was extracted from
+        val extractedFiles = mutableMapOf<String, java.io.File>()
         var hasSkiko = false
 
         for (jarFile in inputJars.files) {
             if (!jarFile.name.endsWith(".jar") || !jarFile.exists()) continue
 
+            var skikoDataEntry: String? = null
+            var extractedSkikoNative = false
             ZipInputStream(BufferedInputStream(jarFile.inputStream())).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (entry.name.startsWith(SKIKO_PACKAGE_PATH)) {
                         hasSkiko = true
                     }
-                    if (!entry.isDirectory && isSkikoWindowsDataFile(entry.name, expectedOs)) {
-                        extractOnce(jarFile, entry.name, outDir, extractedFiles)
+                    if (!entry.isDirectory && isSkikoDataFile(entry.name)) {
+                        skikoDataEntry = entry.name
                     } else if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
                         val info = detectInfo(entry.name, zis)
                         if (shouldExtract(info, expectedOs, expectedArch)) {
                             extractOnce(jarFile, entry.name, outDir, extractedFiles)
+                            if (isSkikoNativeFileName(entry.name.substringAfterLast('/'))) {
+                                extractedSkikoNative = true
+                            }
                         }
                     }
                     entry = zis.nextEntry
                 }
+            }
+            // On Windows, Skiko needs its ICU data file next to its DLL.
+            val dataEntry = skikoDataEntry
+            if (expectedOs == NativeOs.WINDOWS && extractedSkikoNative && dataEntry != null) {
+                extractOnce(jarFile, dataEntry, outDir, extractedFiles)
             }
         }
 
@@ -93,7 +104,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
             logger.lifecycle("Native libs: extracted {} file(s) to {}", extractedFiles.size, outDir)
         }
 
-        if (hasSkiko && extractedFiles.none { isSkikoNativeFileName(it) }) {
+        if (hasSkiko && extractedFiles.keys.none { isSkikoNativeFileName(it) }) {
             throw GradleException(
                 "Skiko is on the runtime classpath, but no Skiko native library for " +
                     "${targetOs.get()}-${targetArch.get()} was found in any dependency JAR. The packaged app " +
@@ -104,12 +115,16 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         }
     }
 
-    /** Extracts [entryName] flat into [outDir] unless a file of that name was extracted already. */
+    /**
+     * Extracts [entryName] flat into [outDir]. A file of the same name already extracted from
+     * another JAR is fine when identical; otherwise the build fails, since every native is stripped
+     * from its JAR and the packaged app would load whichever copy was extracted first.
+     */
     private fun extractOnce(
         jarFile: java.io.File,
         entryName: String,
         outDir: java.io.File,
-        extractedFiles: MutableSet<String>,
+        extractedFiles: MutableMap<String, java.io.File>,
     ) {
         // Always flatten to the output root. We already filter by target OS/arch so there are
         // no naming conflicts, and flattening is required for:
@@ -117,21 +132,34 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         //     x64 .app bundles.
         //  2. JNA boot library loading – jna.boot.library.path looks directly in the listed
         //     directories.
-        //  3. Simplicity – a single java.library.path entry is enough for all native libs.
+        //  3. Simplicity – a single library directory is enough for all native libs.
         val fileName = entryName.substringAfterLast('/')
-        if (fileName in extractedFiles) {
-            logger.warn(
-                "Native libs: skipping duplicate '{}' from {} (already extracted from another JAR)",
+        val destFile = outDir.resolve(fileName)
+        val firstJar = extractedFiles[fileName]
+        if (firstJar != null) {
+            val candidate = outDir.resolve(".$fileName.candidate")
+            // Re-open the JAR to read the entry bytes (we may have consumed some for header detection)
+            extractEntry(jarFile, entryName, candidate)
+            val identical = candidate.readBytes().contentEquals(destFile.readBytes())
+            candidate.delete()
+            if (!identical) {
+                throw GradleException(
+                    "Native libs: '$fileName' is in both ${firstJar.name} and ${jarFile.name} with different " +
+                        "content. Only one can be shipped in the extracted native libs. Exclude one of the " +
+                        "dependencies, or set potassium { extractNativeLibs = false } to leave native " +
+                        "libraries in their JARs (direct builds only).",
+                )
+            }
+            logger.info(
+                "Native libs: '{}' in {} is identical to the copy from {}",
                 fileName,
                 jarFile.name,
+                firstJar.name,
             )
             return
         }
-        val destFile = outDir.resolve(fileName)
-        destFile.parentFile.mkdirs()
-        // Re-open the JAR to read the entry bytes (we may have consumed some for header detection)
         extractEntry(jarFile, entryName, destFile)
-        extractedFiles.add(fileName)
+        extractedFiles[fileName] = jarFile
         logger.lifecycle("Native libs: extracted '{}' from {}", fileName, jarFile.name)
     }
 
@@ -238,10 +266,8 @@ internal fun isSkikoNativeFileName(fileName: String): Boolean =
     }
 
 /**
- * On Windows, Skiko needs its ICU data file (`icudtl.dat`) next to its DLL. It is not a native
- * library, so it is picked up here by name.
+ * Skiko's ICU data file (`icudtl.dat`), which it needs next to its DLL on Windows only. It is not a
+ * native library, so it is recognised by name, and only in a JAR that holds a Skiko native: it is
+ * extracted from there for Windows and stripped from there on every OS.
  */
-internal fun isSkikoWindowsDataFile(
-    entryName: String,
-    targetOs: NativeOs,
-): Boolean = targetOs == NativeOs.WINDOWS && entryName.substringAfterLast('/') == "icudtl.dat"
+internal fun isSkikoDataFile(entryName: String): Boolean = entryName.substringAfterLast('/') == "icudtl.dat"

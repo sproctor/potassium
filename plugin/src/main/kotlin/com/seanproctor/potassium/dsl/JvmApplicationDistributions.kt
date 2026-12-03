@@ -35,6 +35,18 @@ abstract class JvmApplicationDistributions : AbstractDistributions() {
     /** Strip native libraries for non-target platforms from dependency JARs to reduce package size. */
     var cleanupNativeLibs: Boolean = false
 
+    /**
+     * Ship the native libraries of dependency JARs pre-extracted in direct builds (DMG, ZIP, NSIS,
+     * DEB, ...): they are extracted at build time, stripped from the JARs, placed in the bundled
+     * runtime's library directory (`Contents/Frameworks` on macOS) and signed with the app.
+     *
+     * Set to `false` to leave them in their JARs, so each library unpacks its natives at runtime as
+     * it does under `run` (into `~/.skiko`, JNA's and JavaCPP's caches, the temp directory...). That
+     * suits libraries that can only load their natives from their JARs. Store builds (PKG, AppX,
+     * Flatpak) always extract, since sandboxed apps may not load code unpacked at runtime.
+     */
+    var extractNativeLibs: Boolean = true
+
     /** Splash screen image filename relative to appResources (e.g. "splash.png"). */
     var splashImage: String? = null
 

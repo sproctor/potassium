@@ -25,12 +25,17 @@ class ExtractNativeLibsTaskTest {
     private fun jar(
         name: String,
         vararg entries: String,
+    ): File = jarWithContent(name, entries.associateWith { it })
+
+    private fun jarWithContent(
+        name: String,
+        entries: Map<String, String>,
     ): File {
         val file = tmp.root.resolve(name)
         ZipOutputStream(file.outputStream()).use { zip ->
-            for (entry in entries) {
+            for ((entry, content) in entries) {
                 zip.putNextEntry(ZipEntry(entry))
-                zip.write(entry.toByteArray())
+                zip.write(content.toByteArray())
                 zip.closeEntry()
             }
         }
@@ -132,5 +137,47 @@ class ExtractNativeLibsTaskTest {
     @Test
     fun `does not require skiko when it is not on the classpath`() {
         assertEquals(emptySet<String>(), extract("linux", "x64", jar("plain.jar", "com/example/Main.class")))
+    }
+
+    @Test
+    fun `takes icudtl dat only from skiko's own jar`() {
+        val files =
+            extract(
+                "windows",
+                "x64",
+                jar("skiko-awt.jar", *skikoClasses),
+                jar("cef.jar", "icudtl.dat", "com/example/Cef.class"),
+                jar("all.jar", *skikoAll),
+            )
+        assertEquals(setOf("skiko-windows-x64.dll", "icudtl.dat"), files)
+    }
+
+    @Test
+    fun `accepts the same native in two jars when identical`() {
+        val native = "com/sun/jna/linux-x86-64/libjnidispatch.so"
+        val files =
+            extract(
+                "linux",
+                "x64",
+                jarWithContent("jna-a.jar", mapOf(native to "same")),
+                jarWithContent("jna-b.jar", mapOf(native to "same")),
+            )
+        assertEquals(setOf("libjnidispatch.so"), files)
+    }
+
+    @Test
+    fun `fails when two jars ship different natives of the same name`() {
+        val native = "com/sun/jna/linux-x86-64/libjnidispatch.so"
+        val error =
+            assertThrows(GradleException::class.java) {
+                extract(
+                    "linux",
+                    "x64",
+                    jarWithContent("jna-a.jar", mapOf(native to "one")),
+                    jarWithContent("jna-b.jar", mapOf(native to "two")),
+                )
+            }
+        assertTrue(error.message.orEmpty().contains("jna-a.jar"))
+        assertTrue(error.message.orEmpty().contains("jna-b.jar"))
     }
 }

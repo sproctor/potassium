@@ -176,6 +176,13 @@ abstract class PotassiumExtension
                 distributions.cleanupNativeLibs = value
             }
 
+        /** Ship native libraries pre-extracted in direct builds (default true); see docs/sandboxing.md. */
+        var extractNativeLibs: Boolean
+            get() = distributions.extractNativeLibs
+            set(value) {
+                distributions.extractNativeLibs = value
+            }
+
         var splashImage: String?
             get() = distributions.splashImage
             set(value) {
