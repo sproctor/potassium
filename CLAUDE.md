@@ -33,7 +33,7 @@ This repo is one Gradle multi-project build (`:plugin` + `:updater`). The runnab
 ## Key Technologies
 
 - Kotlin 2.x, targeting Compose Desktop 1.10+ consumers
-- Gradle 9+ for consumers (the plugin is compiled for Kotlin 2.3; see `apiVersion` in `plugin/build.gradle.kts`); this build uses a version catalog (`gradle/libs.versions.toml`)
+- Gradle 9.5+ for consumers (9.5 bundles Kotlin 2.3, which the plugin is compiled for; see `apiVersion` in `plugin/build.gradle.kts`); this build uses a version catalog (`gradle/libs.versions.toml`)
 - electron-builder (via Node.js) for most installer formats — consumers need Node.js 18+
 - GraalVM native-image (BellSoft Liberica NIK) for native binaries
 - Detekt + KtLint for code quality
