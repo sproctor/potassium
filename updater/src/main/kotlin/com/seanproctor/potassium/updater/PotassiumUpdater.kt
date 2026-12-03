@@ -5,6 +5,7 @@ import com.seanproctor.potassium.updater.exception.NoMatchingFileException
 import com.seanproctor.potassium.updater.exception.ParseException
 import com.seanproctor.potassium.updater.exception.UpdateException
 import com.seanproctor.potassium.updater.internal.FileSelector
+import com.seanproctor.potassium.updater.internal.InstallFailureRecord
 import com.seanproctor.potassium.updater.internal.InstallTypeDetector
 import com.seanproctor.potassium.updater.internal.PlatformInfo
 import com.seanproctor.potassium.updater.internal.PlatformInstaller
@@ -41,7 +42,19 @@ public class PotassiumUpdater(
     public val channel: String
         get() = resolveChannel()
 
-    private var pendingUpdateVersion: String? = null
+    /** A finished download and the version it holds. */
+    private class Download(
+        val file: File,
+        val version: String,
+    )
+
+    /**
+     * The last finished download. Only an install of that very file is known to reach its
+     * version: a download that failed or was started afresh clears it, and a file the caller got
+     * some other way has no known version.
+     */
+    @Volatile
+    private var lastDownload: Download? = null
 
     private val httpClient: HttpClient =
         config.httpClient
@@ -112,12 +125,12 @@ public class PotassiumUpdater(
      */
     public fun downloadUpdate(info: UpdateInfo): Flow<DownloadProgress> =
         flow {
-            pendingUpdateVersion = info.version
+            lastDownload = null
             val targetFile = info.currentFile
             val artifactName = requireSingleFileName(targetFile.fileName)
             // A fresh, owner-only (0700 on POSIX) staging directory: a predictable path in the
             // shared temp dir would be a pre-created-file/symlink hazard on multi-user systems.
-            val stagingDir = Files.createTempDirectory("potassium-update-").toFile()
+            val stagingDir = Files.createTempDirectory(PlatformInstaller.UPDATE_STAGING_DIR_PREFIX).toFile()
             val tempFile = File(stagingDir, "$artifactName.download")
             val finalFile = File(stagingDir, artifactName)
 
@@ -136,7 +149,11 @@ public class PotassiumUpdater(
                         cache = updateCache(),
                     )
                 engine.execute(info, targetFile, tempFile, finalFile) { progress ->
-                    if (progress.file != null) delivered = true
+                    progress.file?.let { file ->
+                        // Before the emission: a collector may install from it and never resume us.
+                        lastDownload = Download(file, info.version)
+                        delivered = true
+                    }
                     emit(progress)
                 }
             } catch (e: UpdateException) {
@@ -154,15 +171,29 @@ public class PotassiumUpdater(
         }.flowOn(Dispatchers.IO)
 
     public fun installAndRestart(installerFile: File) {
-        writeUpdateMarker()
+        val version = versionOf(installerFile)
+        writeUpdateMarker(version)
         val platform = PlatformInfo.currentPlatform()
-        PlatformInstaller.install(installerFile, platform, restart = true)
+        PlatformInstaller.install(
+            installerFile,
+            platform,
+            restart = true,
+            version = version,
+            runningVersion = config.currentVersion,
+        )
     }
 
     public fun installAndQuit(installerFile: File) {
-        writeUpdateMarker()
+        val version = versionOf(installerFile)
+        writeUpdateMarker(version)
         val platform = PlatformInfo.currentPlatform()
-        PlatformInstaller.install(installerFile, platform, restart = false)
+        PlatformInstaller.install(
+            installerFile,
+            platform,
+            restart = false,
+            version = version,
+            runningVersion = config.currentVersion,
+        )
     }
 
     /**
@@ -174,6 +205,26 @@ public class PotassiumUpdater(
         val event = peekUpdateEvent() ?: return null
         UpdateMarker.delete()
         return event
+    }
+
+    /**
+     * Returns the failure of the last update install, if it failed, and clears it so that
+     * subsequent calls return `null`. Use this on startup, next to [consumeUpdateEvent], to tell
+     * the user why the app is still on the old version. Never throws.
+     *
+     * Only Linux deb and rpm installs record failures today: their installer runs after the app
+     * exits, and the app is relaunched whether or not it succeeded. A failure is reported only
+     * while the app is still the version that attempted the install; once it runs any other
+     * version (the update, or a later one, was installed some other way) it is discarded.
+     */
+    public fun consumeInstallFailure(): InstallFailure? {
+        val entry = InstallFailureRecord.read()
+        InstallFailureRecord.delete()
+        entry ?: return null
+        // Only while the app is still the version that attempted the install: once it runs any
+        // other version, whatever installed that has superseded the failure.
+        if (entry.runningVersion != config.currentVersion.trim()) return null
+        return InstallFailure(entry.version, entry.exitCode, entry.output)
     }
 
     /**
@@ -219,8 +270,12 @@ public class PotassiumUpdater(
         return UpdateEvent(previousVersion, newVersion, level)
     }
 
-    private fun writeUpdateMarker() {
-        val targetVersion = pendingUpdateVersion ?: return
+    /** The version [installerFile] holds, when it is the last file [downloadUpdate] finished. */
+    internal fun versionOf(installerFile: File): String? =
+        lastDownload?.takeIf { it.file.absoluteFile == installerFile.absoluteFile }?.version
+
+    private fun writeUpdateMarker(targetVersion: String?) {
+        targetVersion ?: return
         try {
             UpdateMarker.write(config.currentVersion, targetVersion)
         } catch (

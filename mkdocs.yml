@@ -69,7 +69,6 @@ nav:
       - Packaging: comparison/packaging.md
   - Migration: migration.md
   - Changelog: changelog.md
-  - LLM Documentation: llm.md
 
 plugins:
   - search

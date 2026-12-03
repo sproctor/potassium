@@ -19,7 +19,6 @@ This repo is one Gradle multi-project build (`:plugin` + `:updater`). The runnab
 - `gradle/` — Gradle wrapper and the version catalog (`gradle/libs.versions.toml`, the source of truth for dependency versions)
 - root `build.gradle.kts` / `settings.gradle.kts` — `allprojects {}` applies group/version/detekt/ktlint to every module; settings includes `:plugin` and `:updater`
 - `docs/` + `mkdocs.yml` — documentation site
-- `scripts/generate-llms-docs.py` — generates `docs/llms.txt` / `docs/llms-full.txt` from the docs
 
 ## Build & Run
 
