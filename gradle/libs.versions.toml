@@ -1,17 +1,18 @@
 [versions]
 agp = "8.13.2"
-asm = "9.10.1"
-batik = "1.19"
+asm = "9.11.1"
+batik = "1.20"
 coroutines = "1.11.0"
-detekt = "2.0.0-alpha.5"
+detekt = "2.0.0-alpha.7"
 downloadTask = "5.7.0"
-kotlin = "2.4.10"
-kotlinPoet = "2.3.0"
+junit = "4.13.2"
+kotlin = "2.5.0"
+kotlinPoet = "2.4.0"
 ktlintGradle = "14.2.0"
-serialization = "1.9.0"
+serialization = "1.13.0"
 thumbnailator = "0.4.21"
 vanniktechMavenPublish = "0.37.0"
-versionCheck = "0.57.0"
+versionCheck = "0.67.0"
 
 [plugins]
 detekt = { id = "dev.detekt", version.ref = "detekt" }
@@ -28,7 +29,7 @@ asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 batik-transcoder = { module = "org.apache.xmlgraphics:batik-transcoder", version.ref = "batik" }
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 download-task = { module = "de.undercouch:gradle-download-task", version.ref = "downloadTask" }
-junit = "junit:junit:4.13.2"
+junit = { module = "junit:junit", version.ref = "junit" }
 kotlin-poet = { module = "com.squareup:kotlinpoet", version.ref = "kotlinPoet" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 thumbnailator = { module = "net.coobird:thumbnailator", version.ref = "thumbnailator" }
