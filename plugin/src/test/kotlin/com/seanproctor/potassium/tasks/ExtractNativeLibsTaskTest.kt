@@ -230,4 +230,38 @@ class ExtractNativeLibsTaskTest {
         assertEquals(emptySet<String>(), files)
         assertEquals(emptyList<String>(), keptInJars)
     }
+
+    @Test
+    fun `treats names differing only in case as one file on Windows`() {
+        val error =
+            assertThrows(GradleException::class.java) {
+                extract(
+                    "windows",
+                    "x64",
+                    jarWithContent("jna-a.jar", mapOf("win32-x86-64/jnidispatch.dll" to "one")),
+                    jarWithContent("jna-b.jar", mapOf("win32-x86-64/JNIDISPATCH.dll" to "two")),
+                )
+            }
+        assertTrue(error.message.orEmpty().contains("jna-b.jar"))
+        val files =
+            extract(
+                "windows",
+                "x64",
+                jarWithContent("jna-a.jar", mapOf("win32-x86-64/jnidispatch.dll" to "same")),
+                jarWithContent("jna-b.jar", mapOf("win32-x86-64/JNIDISPATCH.dll" to "same")),
+            )
+        assertEquals(setOf("jnidispatch.dll"), files)
+    }
+
+    @Test
+    fun `keeps names differing only in case apart on Linux`() {
+        val files =
+            extract(
+                "linux",
+                "x64",
+                jarWithContent("a.jar", mapOf("natives/linux_x64/libfoo.so" to "one")),
+                jarWithContent("b.jar", mapOf("natives/linux_x64/libFOO.so" to "two")),
+            )
+        assertEquals(setOf("libfoo.so", "libFOO.so"), files)
+    }
 }

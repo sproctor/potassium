@@ -66,13 +66,15 @@ A native named like a file the runtime already has is not extracted. If the two 
 The app-image is configured with JVM arguments that point Skiko, JNA and `java.library.path` at that location. On Linux, `java.library.path` keeps the JVM's default directories after it, so libraries that search `java.library.path` themselves find the natives and system libraries are still found:
 
 ```
--Djava.library.path=$APPDIR/../runtime/lib:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib
+-Djava.library.path=$APPDIR/../runtime/lib:${LD_LIBRARY_PATH}:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib
 -Djna.boot.library.path=$APPDIR/../runtime/lib
 -Djna.library.path=$APPDIR/../runtime/lib
 -Djna.nounpack=true
 -Djna.nosys=true
 -Dskiko.library.path=$APPDIR/../runtime/lib
 ```
+
+`${LD_LIBRARY_PATH}` is part of the JVM's default too. The jpackage launcher of JDK 25 fills it in when the app starts; when the variable is unset, or with an older launcher that does not expand variables (JDK 17), the entry stays as written and names no directory, so it is skipped.
 
 On Windows the JVM's default `java.library.path` includes `PATH`, which the launcher configuration cannot express, so in direct builds `java.library.path` is left at its default and only the other properties point at `$APPDIR/../runtime/bin`. A library that searches `java.library.path` itself, rather than through `System.loadLibrary`, then needs the app to set `java.library.path` in `jvmArgs` (Potassium puts `runtime\bin` in front of it), or the [opt-out](#opting-out-direct-builds).
 

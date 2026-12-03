@@ -64,10 +64,12 @@ class StripNativeLibsFromJarsTaskTest {
                 jar("skiko-runtime-all.jar", "libskiko-linux-x64.so", "skiko-windows-x64.dll", "icudtl.dat"),
                 jar("cef.jar", "icudtl.dat", "libcef.so"),
             )
-        val entries = result.values.toList()
-        assertEquals(true, entries.any { it == setOf("com/example/Main.class") })
-        assertEquals(true, entries.any { it.isEmpty() })
-        assertEquals(true, entries.any { it == setOf("icudtl.dat") })
+
+        // Output names are mangled; match each output to its input by name prefix
+        fun entriesOf(input: String) = result.entries.single { it.key.startsWith(input) }.value
+        assertEquals(setOf("com/example/Main.class"), entriesOf("app"))
+        assertEquals(emptySet<String>(), entriesOf("skiko-runtime-all"))
+        assertEquals(setOf("icudtl.dat"), entriesOf("cef"))
     }
 
     @Test
@@ -75,7 +77,7 @@ class StripNativeLibsFromJarsTaskTest {
         val result =
             strip(
                 jar("javacpp.jar", "windows-x86_64/msvcp140.dll", "windows-x86_64/jnijavacpp.dll"),
-                keepInJars = listOf("msvcp140.dll"),
+                keepInJars = listOf("MSVCP140.dll"),
             )
         assertEquals(listOf(setOf("windows-x86_64/msvcp140.dll")), result.values.toList())
     }

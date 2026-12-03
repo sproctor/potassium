@@ -63,7 +63,9 @@ class NativeLibJvmArgsTest {
         val args =
             withNativeLibJvmArgs(emptyList(), runtimeLib, ":", javaLibraryPathDefault = LINUX_DEFAULT_JAVA_LIBRARY_PATH)
         assertEquals(
-            listOf("-Djava.library.path=$runtimeLib:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib"),
+            listOf(
+                "-Djava.library.path=$runtimeLib:\${LD_LIBRARY_PATH}:/usr/java/packages/lib:/usr/lib64:/lib64:/lib:/usr/lib",
+            ),
             args.javaLibraryPath(),
         )
     }
@@ -119,5 +121,17 @@ class NativeLibJvmArgsTest {
     fun `macOS builds use the JVM defaults whether sandboxed or not`() {
         assertEquals(MACOS_DEFAULT_JAVA_LIBRARY_PATH, javaLibraryPathDefault(OS.MacOS, sandboxed = true))
         assertEquals(MACOS_DEFAULT_JAVA_LIBRARY_PATH, javaLibraryPathDefault(OS.MacOS, sandboxed = false))
+    }
+
+    @Test
+    fun `keeps empty entries of the app's library path as the working directory`() {
+        val args =
+            withNativeLibJvmArgs(
+                listOf("-Djava.library.path=:/opt/vendor"),
+                runtimeLib,
+                ":",
+                javaLibraryPathDefault = null,
+            )
+        assertEquals(listOf("-Djava.library.path=$runtimeLib:.:/opt/vendor"), args.javaLibraryPath())
     }
 }

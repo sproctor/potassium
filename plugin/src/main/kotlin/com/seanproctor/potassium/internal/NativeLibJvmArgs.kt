@@ -9,11 +9,14 @@ private const val JAVA_LIBRARY_PATH = "java.library.path"
 private val NATIVE_LIB_FLAGS = listOf("jna.nounpack" to "true", "jna.nosys" to "true")
 
 /**
- * The JVM's default `java.library.path` on Linux (OpenJDK's `os_linux.cpp`: `/usr/java/packages/lib`
- * plus `DEFAULT_LIBPATH`). Setting the property replaces it, so it is appended to keep those directories.
+ * The JVM's default `java.library.path` on Linux (OpenJDK's `os_linux.cpp`: `LD_LIBRARY_PATH`, then
+ * `/usr/java/packages/lib` plus `DEFAULT_LIBPATH`). Setting the property replaces it, so it is appended
+ * to keep those directories. `LD_LIBRARY_PATH` is read when the app starts: the jpackage launcher
+ * expands `${VAR}` in its configuration (JDK 25 does; an unset variable, or a launcher that does not
+ * expand it, leaves a directory name that never exists, which the lookup skips).
  */
 internal val LINUX_DEFAULT_JAVA_LIBRARY_PATH =
-    listOf("/usr/java/packages/lib", "/usr/lib64", "/lib64", "/lib", "/usr/lib")
+    listOf("\${LD_LIBRARY_PATH}", "/usr/java/packages/lib", "/usr/lib64", "/lib64", "/lib", "/usr/lib")
 
 /**
  * The JVM's default `java.library.path` on macOS (OpenJDK's `os_bsd.cpp`), except
@@ -63,17 +66,18 @@ internal fun withNativeLibJvmArgs(
         rest: List<String>,
     ) {
         result.removeAll { it.startsWith(prefix(property)) }
-        val entries = (listOf(nativeLibPath) + rest).filter { it.isNotEmpty() }.distinct()
+        val entries = (listOf(nativeLibPath) + rest).distinct()
         result += prefix(property) + entries.joinToString(pathSeparator)
     }
 
-    val appJavaLibraryPath = userValue(JAVA_LIBRARY_PATH)?.split(pathSeparator)
+    // An empty entry in java.library.path means the working directory; keep it as "."
+    val appJavaLibraryPath = userValue(JAVA_LIBRARY_PATH)?.split(pathSeparator)?.map { it.ifEmpty { "." } }
     val javaLibraryPathRest = appJavaLibraryPath ?: javaLibraryPathDefault
     if (javaLibraryPathRest != null) {
         setPath(JAVA_LIBRARY_PATH, javaLibraryPathRest)
     }
     for (property in JNA_PATH_PROPERTIES) {
-        setPath(property, userValue(property)?.split(pathSeparator).orEmpty())
+        setPath(property, userValue(property)?.split(pathSeparator).orEmpty().filter { it.isNotEmpty() })
     }
     for ((property, value) in NATIVE_LIB_FLAGS) {
         if (args.none { it.startsWith(prefix(property)) }) {

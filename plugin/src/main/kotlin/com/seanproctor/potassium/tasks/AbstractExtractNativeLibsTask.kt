@@ -87,6 +87,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
 
         // File name -> JAR it was extracted from
         val extractedFiles = mutableMapOf<String, java.io.File>()
+        val caseInsensitive = hasCaseInsensitiveFileNames(expectedOs)
         var hasSkiko = false
 
         for (jarFile in inputJars.files) {
@@ -105,7 +106,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
                     } else if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
                         val info = detectInfo(entry.name, zis)
                         if (shouldExtract(info, expectedOs, expectedArch)) {
-                            extractOnce(jarFile, entry.name, outDir, extractedFiles)
+                            extractOnce(jarFile, entry.name, outDir, extractedFiles, caseInsensitive)
                             if (isSkikoNativeFileName(entry.name.substringAfterLast('/'))) {
                                 extractedSkikoNative = true
                             }
@@ -117,7 +118,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
             // On Windows, Skiko needs its ICU data file next to its DLL.
             val dataEntry = skikoDataEntry
             if (expectedOs == NativeOs.WINDOWS && extractedSkikoNative && dataEntry != null) {
-                extractOnce(jarFile, dataEntry, outDir, extractedFiles)
+                extractOnce(jarFile, dataEntry, outDir, extractedFiles, caseInsensitive)
             }
         }
 
@@ -175,6 +176,7 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         entryName: String,
         outDir: java.io.File,
         extractedFiles: MutableMap<String, java.io.File>,
+        caseInsensitive: Boolean,
     ) {
         // Always flatten to the output root. We already filter by target OS/arch so there are
         // no naming conflicts, and flattening is required for:
@@ -184,8 +186,10 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         //     directories.
         //  3. Simplicity – a single library directory is enough for all native libs.
         val fileName = entryName.substringAfterLast('/')
-        val destFile = outDir.resolve(fileName)
-        val firstJar = extractedFiles[fileName]
+        // The name it was first extracted under, which may differ in case on Windows and macOS
+        val existingName = extractedFiles.keys.firstOrNull { it.equals(fileName, ignoreCase = caseInsensitive) }
+        val destFile = outDir.resolve(existingName ?: fileName)
+        val firstJar = existingName?.let { extractedFiles.getValue(it) }
         if (firstJar != null) {
             val candidate = outDir.resolve(".$fileName.candidate")
             // Re-open the JAR to read the entry bytes (we may have consumed some for header detection)
@@ -342,3 +346,9 @@ internal fun runtimeNativeLibDir(
         NativeOs.LINUX -> runtimeImage.resolve("lib")
         else -> null
     }
+
+/**
+ * Windows and macOS file systems ignore case by default, so native names differing only in case are
+ * the same file there.
+ */
+private fun hasCaseInsensitiveFileNames(os: NativeOs): Boolean = os == NativeOs.WINDOWS || os == NativeOs.MACOS

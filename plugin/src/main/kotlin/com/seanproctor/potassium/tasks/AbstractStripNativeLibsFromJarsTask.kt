@@ -26,6 +26,7 @@ import org.gradle.work.DisableCachingByDefault
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -86,11 +87,14 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
                 ?.readLines()
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
+                // Case-insensitive: a kept name may come from another JAR's spelling on Windows/macOS
+                ?.map { it.lowercase(Locale.ROOT) }
                 ?.toSet()
                 .orEmpty()
 
         fun isStrippedNative(entryName: String) =
-            NativeLibArchDetector.isNativeLib(entryName) && entryName.substringAfterLast('/') !in keepInJars
+            NativeLibArchDetector.isNativeLib(entryName) &&
+                entryName.substringAfterLast('/').lowercase(Locale.ROOT) !in keepInJars
         var strippedCount = 0
 
         for (file in inputJars.files) {
