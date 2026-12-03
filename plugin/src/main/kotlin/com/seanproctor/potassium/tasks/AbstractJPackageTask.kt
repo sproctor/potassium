@@ -638,11 +638,9 @@ abstract class AbstractJPackageTask
          * searches that directory (`sun.boot.library.path`) before `java.library.path`, so the
          * packaged app finds them there.
          *
-         * A native named like a file the runtime already has (e.g. `msvcp140.dll` or
-         * `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too) keeps the
-         * runtime's copy: that is the one `System.loadLibrary` found first before, and the one the
-         * JVM process has loaded already. An identical copy is dropped; a different one stays in
-         * `app/resources`, with a warning.
+         * A native named like a file of the runtime is normally not extracted at all (see
+         * [AbstractExtractNativeLibsTask.runtimeImage]); if one still turns up, an identical copy is
+         * dropped and a different one fails the build.
          */
         private fun moveNativeLibsToRuntimeIfNeeded() {
             if (currentOS == OS.MacOS || targetFormat != TargetFormat.JpackageImage) return
@@ -675,13 +673,9 @@ abstract class AbstractJPackageTask
                         Files.delete(source.toPath())
                     }
                     else ->
-                        logger.warn(
-                            "Native libs: '{}' from a dependency JAR differs from the Java runtime's {}. " +
-                                "The runtime's copy is the one System.loadLibrary finds; the JAR's copy " +
-                                "stays in {}.",
-                            lib.name,
-                            target,
-                            resourcesDir,
+                        error(
+                            "Native library '${lib.name}' differs from the Java runtime's $target, which " +
+                                "extractNativeLibs should have left in its JAR",
                         )
                 }
             }

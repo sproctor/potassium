@@ -57,7 +57,7 @@ Once jpackage has built the app image, the extracted natives are moved out of th
 
 On Linux and Windows this is the bundled runtime's own library directory, which `System.loadLibrary` searches before `java.library.path`.
 
-If a native has the same name as a file the runtime already has (for example `msvcp140.dll` and `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too), the runtime's copy is kept: it is the one `System.loadLibrary` finds first and the one the JVM has already loaded. An identical copy from the JAR is dropped; a different one stays in the resources directory, with a build warning.
+A native named like a file the runtime already has is not extracted. If the two are identical, the runtime's copy serves both. If they differ (for example `msvcp140.dll` and `vcruntime140.dll`, which JavaCPP's Windows JAR bundles and the JDK ships too), the native is left in its JAR, not stripped, so the library keeps unpacking and loading its own copy at runtime as it did before; the build logs which natives were left.
 
 ### 5. Inject Native Library JVM Arguments
 
@@ -74,10 +74,10 @@ The app-image is configured with JVM arguments that point Skiko, JNA and `java.l
 
 On Windows the JVM's default `java.library.path` includes `PATH`, which the launcher configuration cannot express, so `java.library.path` is left at its default and only the other properties point at `$APPDIR/../runtime/bin`. A library that searches `java.library.path` itself, rather than through `System.loadLibrary`, then needs the app to set `java.library.path` in `jvmArgs` (Potassium puts `runtime\bin` in front of it), or the [opt-out](#opting-out-direct-builds).
 
-On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` points there:
+On macOS, `Contents/Frameworks/` is not searched by `System.loadLibrary`, so `java.library.path` points there, followed by the JVM's default directories except `~/Library/Java/Extensions`:
 
 ```
--Djava.library.path=$APPDIR/../Frameworks
+-Djava.library.path=$APPDIR/../Frameworks:/Library/Java/Extensions:/Network/Library/Java/Extensions:/System/Library/Java/Extensions:/usr/lib/java:.
 -Djna.boot.library.path=$APPDIR/../Frameworks
 -Djna.library.path=$APPDIR/../Frameworks
 -Djna.nounpack=true

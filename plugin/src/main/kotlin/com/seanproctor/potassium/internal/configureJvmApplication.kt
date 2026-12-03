@@ -155,6 +155,7 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
                 targetOs.set(osName)
                 targetArch.set(archName)
                 outputDir.set(appTmpDir.dir("native-libs"))
+                keepInJarsFile.set(appTmpDir.map { it.file("native-libs-kept-in-jars.txt") })
 
                 // Use original JARs (without cleanupNativeLibs transform) so we always
                 // get the native libs for the current arch even if cleanup is also enabled.
@@ -211,6 +212,11 @@ private fun JvmApplicationContext.configureCommonJvmDesktopTasks(): CommonJvmDes
             javaRuntimePropertiesFile.set(checkRuntime.flatMap { it.javaRuntimePropertiesFile })
             destinationDir.set(appTmpDir.dir("runtime"))
         }
+
+    // Natives named like a file of the runtime are not extracted (see AbstractExtractNativeLibsTask).
+    extractNativeLibs.configure {
+        it.runtimeImage.set(createRuntimeImage.flatMap { jlink -> jlink.destinationDir })
+    }
 
     val patchCaCertificates =
         if (!app.nativeDistributions.trustedCertificates.isEmpty) {
@@ -269,6 +275,7 @@ private fun JvmApplicationContext.configurePackagingTasks(commonTasks: CommonJvm
             taskNameObject = "nativeLibsFromJars",
         ) {
             outputDir.set(appTmpDir.dir("stripped-jars"))
+            keepInJarsFile.set(commonTasks.extractNativeLibs.flatMap { it.keepInJarsFile })
             if (runProguard != null) {
                 dependsOn(runProguard)
                 inputJars.from(project.fileTree(runProguard.flatMap { it.destinationDir }))
@@ -798,7 +805,7 @@ private fun JvmApplicationContext.configurePackageTask(
                         javaLibraryPathDefault =
                             when (currentOS) {
                                 // Contents/Frameworks is not searched by System.loadLibrary.
-                                OS.MacOS -> emptyList()
+                                OS.MacOS -> MACOS_DEFAULT_JAVA_LIBRARY_PATH
                                 OS.Linux -> LINUX_DEFAULT_JAVA_LIBRARY_PATH
                                 // The default includes PATH, which the launcher config cannot express.
                                 OS.Windows -> null

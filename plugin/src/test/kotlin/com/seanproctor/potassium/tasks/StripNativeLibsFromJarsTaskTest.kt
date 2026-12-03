@@ -29,13 +29,17 @@ class StripNativeLibsFromJarsTaskTest {
         return file
     }
 
-    private fun strip(vararg jars: File): Map<String, Set<String>> {
+    private fun strip(
+        vararg jars: File,
+        keepInJars: List<String> = emptyList(),
+    ): Map<String, Set<String>> {
         val project = ProjectBuilder.builder().withProjectDir(tmp.newFolder()).build()
         val out = tmp.newFolder()
         val task = project.tasks.register("strip", AbstractStripNativeLibsFromJarsTask::class.java).get()
         task.inputJars.from(*jars)
         task.mainJarName.set(jars.first().name)
         task.outputDir.set(out)
+        task.keepInJarsFile.set(tmp.newFolder().resolve("kept.txt").apply { writeText(keepInJars.joinToString("\n")) })
         task.strip()
         return out
             .listFiles { f -> f.name.endsWith(".jar") }
@@ -64,5 +68,15 @@ class StripNativeLibsFromJarsTaskTest {
         assertEquals(true, entries.any { it == setOf("com/example/Main.class") })
         assertEquals(true, entries.any { it.isEmpty() })
         assertEquals(true, entries.any { it == setOf("icudtl.dat") })
+    }
+
+    @Test
+    fun `leaves natives on the keep list in their jars`() {
+        val result =
+            strip(
+                jar("javacpp.jar", "windows-x86_64/msvcp140.dll", "windows-x86_64/jnijavacpp.dll"),
+                keepInJars = listOf("msvcp140.dll"),
+            )
+        assertEquals(listOf(setOf("windows-x86_64/msvcp140.dll")), result.values.toList())
     }
 }

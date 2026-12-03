@@ -42,20 +42,37 @@ class ExtractNativeLibsTaskTest {
         return file
     }
 
+    private var keptInJars: List<String> = emptyList()
+
     private fun extract(
         os: String,
         arch: String,
         vararg jars: File,
+        runtimeImage: File? = null,
     ): Set<String> {
         val project = ProjectBuilder.builder().withProjectDir(tmp.newFolder()).build()
         val out = tmp.newFolder()
+        val keepFile = tmp.newFolder().resolve("kept.txt")
         val task = project.tasks.register("extractNativeLibs", AbstractExtractNativeLibsTask::class.java).get()
         task.inputJars.from(*jars)
         task.targetOs.set(os)
         task.targetArch.set(arch)
         task.outputDir.set(out)
+        task.keepInJarsFile.set(keepFile)
+        if (runtimeImage != null) task.runtimeImage.set(runtimeImage)
         task.extract()
+        keptInJars = keepFile.readLines().filter { it.isNotEmpty() }
         return out.list().orEmpty().toSet()
+    }
+
+    private fun runtimeImage(
+        libDir: String,
+        files: Map<String, String>,
+    ): File {
+        val image = tmp.newFolder()
+        image.resolve(libDir).mkdirs()
+        files.forEach { (name, content) -> image.resolve("$libDir/$name").writeText(content) }
+        return image
     }
 
     private val skikoClasses = arrayOf("org/jetbrains/skiko/Library.class")
@@ -179,5 +196,38 @@ class ExtractNativeLibsTaskTest {
             }
         assertTrue(error.message.orEmpty().contains("jna-a.jar"))
         assertTrue(error.message.orEmpty().contains("jna-b.jar"))
+    }
+
+    @Test
+    fun `leaves a native that differs from the runtime's file in its jar`() {
+        val dll = "org/bytedeco/javacpp/windows-x86_64/msvcp140.dll"
+        val files =
+            extract(
+                "windows",
+                "x64",
+                jarWithContent(
+                    "javacpp-windows-x86_64.jar",
+                    mapOf(
+                        dll to "javacpp's",
+                        "org/bytedeco/javacpp/windows-x86_64/jnijavacpp.dll" to "jni",
+                    ),
+                ),
+                runtimeImage = runtimeImage("bin", mapOf("msvcp140.dll" to "the JDK's")),
+            )
+        assertEquals(setOf("jnijavacpp.dll"), files)
+        assertEquals(listOf("msvcp140.dll"), keptInJars)
+    }
+
+    @Test
+    fun `skips a native identical to the runtime's file`() {
+        val files =
+            extract(
+                "linux",
+                "x64",
+                jarWithContent("lib.jar", mapOf("natives/linux_x64/libzip.so" to "same")),
+                runtimeImage = runtimeImage("lib", mapOf("libzip.so" to "same")),
+            )
+        assertEquals(emptySet<String>(), files)
+        assertEquals(emptyList<String>(), keptInJars)
     }
 }

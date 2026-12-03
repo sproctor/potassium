@@ -16,6 +16,19 @@ internal val LINUX_DEFAULT_JAVA_LIBRARY_PATH =
     listOf("/usr/java/packages/lib", "/usr/lib64", "/lib64", "/lib", "/usr/lib")
 
 /**
+ * The JVM's default `java.library.path` on macOS (OpenJDK's `os_bsd.cpp`), except
+ * `$HOME/Library/Java/Extensions`, which the launcher configuration cannot express.
+ */
+internal val MACOS_DEFAULT_JAVA_LIBRARY_PATH =
+    listOf(
+        "/Library/Java/Extensions",
+        "/Network/Library/Java/Extensions",
+        "/System/Library/Java/Extensions",
+        "/usr/lib/java",
+        ".",
+    )
+
+/**
  * Adds the JVM args that make the packaged app load its native libraries from [nativeLibPath],
  * where they were extracted at build time, instead of unpacking them from JARs at runtime.
  *

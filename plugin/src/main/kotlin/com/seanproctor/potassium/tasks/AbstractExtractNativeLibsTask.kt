@@ -11,10 +11,14 @@ import com.seanproctor.potassium.internal.NativeLibArchDetector.NativeOs
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
@@ -50,6 +54,24 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    /**
+     * The Java runtime image the app ships (jlink output). On Linux and Windows the extracted natives
+     * go into its native library directory, so a native named like one of its files is not extracted:
+     * an identical copy is redundant, and a different one is left in its JAR (see [keepInJarsFile]).
+     */
+    @get:InputDirectory
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val runtimeImage: DirectoryProperty
+
+    /**
+     * File names of natives that must stay in their JARs, one per line: they differ from a file of
+     * the same name in [runtimeImage] (e.g. the MSVC runtime DLLs JavaCPP bundles on Windows), so the
+     * library has to keep loading its own copy. Read by [AbstractStripNativeLibsFromJarsTask].
+     */
+    @get:OutputFile
+    abstract val keepInJarsFile: RegularFileProperty
+
     @Suppress("NestedBlockDepth")
     @TaskAction
     fun extract() {
@@ -59,8 +81,9 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         }
         outDir.mkdirs()
 
-        val expectedOs = mapOs(targetOs.get()) ?: return
-        val expectedArch = mapArch(targetArch.get()) ?: return
+        keepInJarsFile.get().asFile.delete()
+        val expectedOs = mapOs(targetOs.get()) ?: return writeEmptyKeepList()
+        val expectedArch = mapArch(targetArch.get()) ?: return writeEmptyKeepList()
 
         // File name -> JAR it was extracted from
         val extractedFiles = mutableMapOf<String, java.io.File>()
@@ -96,6 +119,33 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
             if (expectedOs == NativeOs.WINDOWS && extractedSkikoNative && dataEntry != null) {
                 extractOnce(jarFile, dataEntry, outDir, extractedFiles)
             }
+        }
+
+        val keepInJars = sortedSetOf<String>()
+        val runtimeLibDir = runtimeImage.orNull?.asFile?.let { runtimeNativeLibDir(it, expectedOs) }
+        if (runtimeLibDir != null) {
+            for (fileName in extractedFiles.keys.toList()) {
+                val runtimeFile = runtimeLibDir.resolve(fileName)
+                if (!runtimeFile.isFile) continue
+                val extracted = outDir.resolve(fileName)
+                if (extracted.readBytes().contentEquals(runtimeFile.readBytes())) {
+                    logger.info("Native libs: '{}' is identical to the Java runtime's copy; not extracted", fileName)
+                } else {
+                    keepInJars += fileName
+                    logger.lifecycle(
+                        "Native libs: '{}' from {} differs from the Java runtime's file of that name; " +
+                            "left in its JAR so the library loads its own copy",
+                        fileName,
+                        extractedFiles.getValue(fileName).name,
+                    )
+                }
+                extracted.delete()
+                extractedFiles.remove(fileName)
+            }
+        }
+        keepInJarsFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(keepInJars.joinToString("\n"))
         }
 
         if (extractedFiles.isEmpty()) {
@@ -161,6 +211,13 @@ abstract class AbstractExtractNativeLibsTask : AbstractPotassiumTask() {
         extractEntry(jarFile, entryName, destFile)
         extractedFiles[fileName] = jarFile
         logger.lifecycle("Native libs: extracted '{}' from {}", fileName, jarFile.name)
+    }
+
+    private fun writeEmptyKeepList() {
+        keepInJarsFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("")
+        }
     }
 
     private fun detectInfo(
@@ -271,3 +328,17 @@ internal fun isSkikoNativeFileName(fileName: String): Boolean =
  * extracted from there for Windows and stripped from there on every OS.
  */
 internal fun isSkikoDataFile(entryName: String): Boolean = entryName.substringAfterLast('/') == "icudtl.dat"
+
+/**
+ * Where the extracted natives go inside the runtime image on [os]: its native library directory
+ * (`bin` on Windows, `lib` on Linux), or null on macOS, where they go to `Contents/Frameworks`.
+ */
+internal fun runtimeNativeLibDir(
+    runtimeImage: java.io.File,
+    os: NativeOs,
+): java.io.File? =
+    when (os) {
+        NativeOs.WINDOWS -> runtimeImage.resolve("bin")
+        NativeOs.LINUX -> runtimeImage.resolve("lib")
+        else -> null
+    }

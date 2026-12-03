@@ -79,4 +79,17 @@ class NativeLibJvmArgsTest {
             withNativeLibJvmArgs(emptyList(), runtimeBin, ";", javaLibraryPathDefault = null),
         )
     }
+
+    @Test
+    fun `keeps the JVM's default directories after Frameworks on macOS`() {
+        val args =
+            withNativeLibJvmArgs(emptyList(), frameworks, ":", javaLibraryPathDefault = MACOS_DEFAULT_JAVA_LIBRARY_PATH)
+        assertEquals(
+            listOf(
+                "-Djava.library.path=$frameworks:/Library/Java/Extensions:/Network/Library/Java/Extensions:" +
+                    "/System/Library/Java/Extensions:/usr/lib/java:.",
+            ),
+            args.javaLibraryPath(),
+        )
+    }
 }

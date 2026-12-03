@@ -10,11 +10,14 @@ import com.seanproctor.potassium.internal.files.mangledName
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFile
+import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -51,6 +54,12 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
+    /** Natives to leave in their JARs (one file name per line); see [AbstractExtractNativeLibsTask.keepInJarsFile]. */
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val keepInJarsFile: RegularFileProperty
+
     // Zips the two properties instead of reading mainJarName inside the lambda: a lambda that
     // captures this task cannot be stored in the configuration cache by tasks consuming it.
     @get:Internal
@@ -70,6 +79,18 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
         outDir.mkdirs()
 
         val expectedMainJarName = mainJarName.get()
+        val keepInJars =
+            keepInJarsFile.orNull
+                ?.asFile
+                ?.takeIf { it.isFile }
+                ?.readLines()
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                .orEmpty()
+
+        fun isStrippedNative(entryName: String) =
+            NativeLibArchDetector.isNativeLib(entryName) && entryName.substringAfterLast('/') !in keepInJars
         var strippedCount = 0
 
         for (file in inputJars.files) {
@@ -94,7 +115,7 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
             ZipInputStream(BufferedInputStream(file.inputStream())).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    if (!entry.isDirectory && NativeLibArchDetector.isNativeLib(entry.name)) {
+                    if (!entry.isDirectory && isStrippedNative(entry.name)) {
                         hasNativeLibs = true
                         if (isSkikoNativeFileName(entry.name.substringAfterLast('/'))) {
                             hasSkikoNative = true
@@ -118,7 +139,7 @@ abstract class AbstractStripNativeLibsFromJarsTask : AbstractPotassiumTask() {
                         val strip =
                             !entry.isDirectory &&
                                 (
-                                    NativeLibArchDetector.isNativeLib(entry.name) ||
+                                    isStrippedNative(entry.name) ||
                                         (hasSkikoNative && isSkikoDataFile(entry.name))
                                 )
                         if (strip) {
